@@ -1,69 +1,21 @@
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api').replace(/\/$/, '')
 
-export const INITIAL_DEMO_PRODUCTS = [
-  { id: 'prod-1', name: 'Bibit Tomat Unggul', category: 'Sayuran', price: 7000, stock: 50, description: 'Bibit tomat unggul siap tanam dalam polybag, berbuah lebat dan segar.' },
-  { id: 'prod-2', name: 'Bibit Cabai Rawit', category: 'Sayuran', price: 5000, stock: 45, description: 'Bibit cabai rawit unggul tahan hama dan berbuah lebat.' },
-  { id: 'prod-3', name: 'Bibit Jeruk Santang Madu', category: 'Buah', price: 25000, stock: 20, description: 'Bibit jeruk santang madu siap tanam berbuah manis dan rajin berbuah.' },
-  { id: 'prod-4', name: 'Bibit Terong Ungu Hibrida', category: 'Sayuran', price: 10000, stock: 25, description: 'Bibit terong ungu pilihan cepat panen dan tahan penyakit.' },
-  { id: 'prod-5', name: 'Bibit Melon Madu Cantaloupe', category: 'Buah', price: 20000, stock: 15, description: 'Bibit melon manis kadar gula tinggi cocok untuk greenhouse.' },
-  { id: 'prod-6', name: 'Bibit Mangga Arumanis Super', category: 'Buah', price: 60000, stock: 12, description: 'Bibit mangga okulasi cepat berbuah dan rasa sangat manis.' },
-]
-
-// Deleted IDs tracker so deleted items never reappear even if backend has stale records
-export function getDeletedIds() {
-  try {
-    const raw = localStorage.getItem('bibitunggul_deleted_ids')
-    return raw ? JSON.parse(raw) : []
-  } catch {
-    return []
-  }
-}
-
-export function saveDeletedIds(ids) {
-  try {
-    localStorage.setItem('bibitunggul_deleted_ids', JSON.stringify(ids))
-  } catch (err) {
-    void err
-  }
-}
-
-// Helper for local mock storage
-export function getLocalProducts() {
-  try {
-    const saved = localStorage.getItem('bibitunggul_products')
-    if (saved !== null) {
-      const parsed = JSON.parse(saved)
-      if (Array.isArray(parsed)) return parsed
-    }
-  } catch (err) {
-    void err
-  }
-  try {
-    localStorage.setItem('bibitunggul_products', JSON.stringify(INITIAL_DEMO_PRODUCTS))
-  } catch (err) {
-    void err
-  }
-  return [...INITIAL_DEMO_PRODUCTS]
-}
-
-export function saveLocalProducts(products) {
-  try {
-    localStorage.setItem('bibitunggul_products', JSON.stringify(products))
-  } catch (err) {
-    console.warn('LocalStorage quota or storage error:', err)
-  }
-}
-
 const getToken = () => localStorage.getItem('token')
 
 async function request(path, options = {}) {
   const token = getToken()
-  const headers = { 'Content-Type': 'application/json', Accept: 'application/json', ...options.headers }
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
+  const headers = {
+    Accept: 'application/json',
+    ...options.headers,
+  }
+  if (!isFormData && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json'
+  }
   if (token) headers['Authorization'] = `Bearer ${token}`
 
-  // Timeout 5 detik untuk request auth, agar backend sempat merespons
   const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 5000)
+  const timeoutId = setTimeout(() => controller.abort(), 15000)
 
   try {
     const res = await fetch(`${API_BASE}${path}`, { ...options, headers, signal: controller.signal })
@@ -80,13 +32,11 @@ async function request(path, options = {}) {
 
 // Auth
 export const loginUser = async (email, password) => {
-  const res = await request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) })
-  return res
+  return request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) })
 }
 
 export const registerUser = async (email, password, name) => {
-  const res = await request('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, name }) })
-  return res
+  return request('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, name }) })
 }
 
 export const logoutUser = async () => {
@@ -98,215 +48,82 @@ export const logoutUser = async () => {
   return { success: true }
 }
 
-// Products CRUD (Unified Dual-Sync: Instant Local + Resilient Backend)
+// Categories (Live Supabase DB)
+export const getCategories = async () => {
+  return request('/categories')
+}
+
+// Products CRUD (100% Live REST API -> Supabase PostgreSQL, tanpa mock data)
 export const getProducts = async (params = {}) => {
-  const deletedIds = getDeletedIds()
-  let backendProducts = []
-
-  try {
-    const q = new URLSearchParams(params).toString()
-    const res = await request(`/products${q ? '?' + q : ''}`)
-    backendProducts = Array.isArray(res) ? res : res?.data || []
-  } catch (err) {
-    void err
-    // Backend offline / failed - continue with local
-  }
-
-  const localProducts = getLocalProducts()
-  const seenIds = new Set()
-  const merged = []
-
-  // 1. Add local products first (includes newly added / edited items)
-  for (const p of localProducts) {
-    const sId = String(p.id)
-    if (!deletedIds.includes(sId) && !seenIds.has(sId)) {
-      seenIds.add(sId)
-      merged.push(p)
-    }
-  }
-
-  // 2. Add backend products if not deleted and not seen
-  for (const p of backendProducts) {
-    const sId = String(p.id)
-    if (!deletedIds.includes(sId) && !seenIds.has(sId)) {
-      seenIds.add(sId)
-      merged.push(p)
-    }
-  }
-
-  let result = merged
-  if (params.category) {
-    result = result.filter(p => (p.category || '').toLowerCase() === params.category.toLowerCase())
-  }
-  if (params.search) {
-    const s = params.search.toLowerCase()
-    result = result.filter(p => (p.name || '').toLowerCase().includes(s) || (p.description || '').toLowerCase().includes(s))
-  }
-
-  return { data: result }
+  const cleanParams = Object.fromEntries(
+    Object.entries(params).filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== '')
+  )
+  const q = new URLSearchParams(cleanParams).toString()
+  return request(`/products${q ? '?' + q : ''}`)
 }
 
 export const getProductById = async (id) => {
-  const sId = String(id)
-  const deletedIds = getDeletedIds()
-  if (deletedIds.includes(sId)) return { data: null }
+  return request(`/products/${encodeURIComponent(id)}`)
+}
 
-  // Check local first
-  const local = getLocalProducts()
-  const found = local.find(p => String(p.id) === sId)
-  if (found) return { data: found }
-
-  // Check backend
-  try {
-    const res = await request(`/products/${encodeURIComponent(id)}`)
-    if (res?.data) return res
-  } catch (err) {
-    void err
-  }
-
-  return { data: null }
+export const uploadProductImage = async (file) => {
+  const formData = new FormData()
+  formData.append('image', file)
+  return request('/products/upload-image', {
+    method: 'POST',
+    body: formData,
+  })
 }
 
 export const createProduct = async (data) => {
-  const local = getLocalProducts()
-  const newProd = {
-    ...data,
-    id: 'prod-' + Date.now(),
-    price: Number(data.price) || 0,
-    stock: Number(data.stock) || 0,
-    created_at: new Date().toISOString()
-  }
-
-  // Save to local storage immediately
-  const updatedLocal = [newProd, ...local]
-  saveLocalProducts(updatedLocal)
-
-  // Asynchronously try to create in backend
-  try {
-    const res = await request('/products', { method: 'POST', body: JSON.stringify(data) })
-    if (res?.data?.id) {
-      const idx = updatedLocal.findIndex(p => p.id === newProd.id)
-      if (idx !== -1) {
-        updatedLocal[idx] = { ...updatedLocal[idx], id: res.data.id }
-        saveLocalProducts(updatedLocal)
-        return { success: true, data: updatedLocal[idx], message: 'Produk berhasil ditambahkan' }
-      }
-    }
-  } catch (err) {
-    console.warn('Backend insert sync fallback to local:', err.message)
-  }
-
-  return { success: true, isLocal: true, data: newProd, message: 'Produk berhasil ditambahkan' }
+  return request('/products', { method: 'POST', body: JSON.stringify(data) })
 }
 
 export const updateProduct = async (id, data) => {
-  const sId = String(id)
-  const local = getLocalProducts()
-  const idx = local.findIndex(p => String(p.id) === sId)
-  let updatedItem = null
-
-  if (idx !== -1) {
-    local[idx] = {
-      ...local[idx],
-      ...data,
-      price: data.price !== undefined ? Number(data.price) : local[idx].price,
-      stock: data.stock !== undefined ? Number(data.stock) : local[idx].stock,
-      updated_at: new Date().toISOString()
-    }
-    updatedItem = local[idx]
-    saveLocalProducts(local)
-  }
-
-  try {
-    const res = await request(`/products/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) })
-    if (res?.data) return res
-  } catch (err) {
-    console.warn('Backend update sync fallback to local:', err.message)
-  }
-
-  if (updatedItem) {
-    return { success: true, data: updatedItem, message: 'Produk berhasil diperbarui' }
-  }
-  return { success: true, data: { id, ...data }, message: 'Produk berhasil diperbarui' }
+  return request(`/products/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) })
 }
 
 export const deleteProduct = async (id) => {
-  const sId = String(id)
-
-  // 1. Permanently track in deleted IDs so it never comes back from backend
-  const deletedIds = getDeletedIds()
-  if (!deletedIds.includes(sId)) {
-    deletedIds.push(sId)
-    saveDeletedIds(deletedIds)
-  }
-
-  // 2. Remove immediately from local products
-  const local = getLocalProducts()
-  const filtered = local.filter(p => String(p.id) !== sId)
-  saveLocalProducts(filtered)
-
-  // 3. In background, attempt backend delete
-  try {
-    await request(`/products/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  } catch (err) {
-    console.warn('Backend delete sync note:', err.message)
-  }
-
-  return { success: true, message: 'Produk berhasil dihapus' }
+  return request(`/products/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
-// Order Management (COD & Bank Transfer)
-export const createOrder = async (orderData) => {
-  try {
-    const res = await request('/orders', { method: 'POST', body: JSON.stringify(orderData) })
-    if (res?.data) {
-      // Simpan ke cache lokal agar langsung muncul di Riwayat Pesanan
-      const existing = getOrders()
-      const updated = [res.data, ...existing.filter(o => o.id !== res.data.id)]
-      try {
-        localStorage.setItem('bibitunggul_orders', JSON.stringify(updated))
-      } catch (err) {
-        void err
-      }
-      return res
-    }
-  } catch (err) {
-    console.warn('Backend orders sync fallback to local:', err.message)
-  }
+// Dashboard Stats (Live COUNT / SUM Aggregation from Supabase PostgreSQL)
+export const getDashboardStats = async (params = {}) => {
+  const cleanParams = Object.fromEntries(
+    Object.entries(params).filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== '')
+  )
+  const q = new URLSearchParams(cleanParams).toString()
+  return request(`/dashboard/stats${q ? '?' + q : ''}`)
+}
 
-  // Fallback lokal jika backend tidak terhubung
-  const existing = getOrders()
-  const newOrder = {
-    ...orderData,
-    id: 'BU-' + Date.now().toString().slice(-6),
-    orderDate: new Date().toISOString(),
-    status: orderData.paymentMethod === 'cod' ? 'processing' : 'pending'
+// Order Management (Live Supabase DB)
+export const createOrder = async (orderData) => {
+  const res = await request('/orders', { method: 'POST', body: JSON.stringify(orderData) })
+  if (res?.data) {
+    const existing = getOrders()
+    const updated = [res.data, ...existing.filter(o => o.id !== res.data.id)]
+    try {
+      localStorage.setItem('bibitunggul_orders', JSON.stringify(updated))
+    } catch (err) {
+      void err
+    }
   }
-  const updated = [newOrder, ...existing]
-  try {
-    localStorage.setItem('bibitunggul_orders', JSON.stringify(updated))
-  } catch (err) {
-    void err
-  }
-  return { success: true, isLocal: true, data: newOrder }
+  return res
 }
 
 export const fetchOrders = async (params = {}) => {
+  const cleanParams = Object.fromEntries(
+    Object.entries(params).filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== '')
+  )
+  const q = new URLSearchParams(cleanParams).toString()
+  const res = await request(`/orders${q ? '?' + q : ''}`)
+  const rows = Array.isArray(res?.data) ? res.data : []
   try {
-    const q = new URLSearchParams(params).toString()
-    const res = await request(`/orders${q ? '?' + q : ''}`)
-    if (res?.data && Array.isArray(res.data)) {
-      try {
-        localStorage.setItem('bibitunggul_orders', JSON.stringify(res.data))
-      } catch (err) {
-        void err
-      }
-      return res.data
-    }
+    localStorage.setItem('bibitunggul_orders', JSON.stringify(rows))
   } catch (err) {
-    console.warn('Gagal ambil orders dari server, pakai data lokal:', err.message)
+    void err
   }
-  return getOrders()
+  return rows
 }
 
 export const getOrders = () => {
@@ -319,7 +136,7 @@ export const getOrders = () => {
   return []
 }
 
-// Testimonials Management ("Kata Mereka")
+// Testimonials Management ("Kata Mereka") - local feature outside T5 core CRUD tables
 const INITIAL_TESTIMONIALS = [
   {
     id: 'testi-1',

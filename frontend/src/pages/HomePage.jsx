@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { getProducts, getOrders, getTestimonials } from '../services/api'
+import { getCategories, getProducts, fetchOrders, getTestimonials } from '../services/api'
 import { useAuth } from '../context/AuthContext'
 import ProductDetailModal from '../components/ProductDetailModal'
 import CheckoutModal from '../components/CheckoutModal'
@@ -8,22 +8,20 @@ import OrderSuccessModal from '../components/OrderSuccessModal'
 import OrdersHistoryModal from '../components/OrdersHistoryModal'
 import AddTestimonialModal from '../components/AddTestimonialModal'
 
-const demoProducts = [
-  { id: 'demo-1', name: 'Bibit Cabai Rawit Unggul', category: 'Sayuran', price: 15000, stock: 35, description: 'Bibit cabai rawit pilihan dengan pertumbuhan optimal dan buah lebat.' },
-  { id: 'demo-2', name: 'Bibit Tomat Ceri Organik', category: 'Sayuran', price: 12000, stock: 28, description: 'Bibit tomat manis, segar, cocok ditanam di pot maupun pekarangan.' },
-  { id: 'demo-3', name: 'Bibit Terong Ungu Hibrida', category: 'Sayuran', price: 10000, stock: 20, description: 'Bibit terong pilihan tahan hama dengan hasil panen memuaskan.' },
-  { id: 'demo-4', name: 'Bibit Melon Madu Cantaloupe', category: 'Buah', price: 20000, stock: 15, description: 'Bibit melon manis kadar gula tinggi untuk kebun rumah dan hidroponik.' },
-  { id: 'demo-5', name: 'Bibit Jeruk Santang Madu', category: 'Buah', price: 25000, stock: 18, description: 'Bibit jeruk santang madu berbuah manis dan rajin berbuah sepanjang tahun.' },
-]
-
 const rupiah = v => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Number(v) || 0)
 
 export default function HomePage() {
   const [products, setProducts] = useState([])
-  const [query, setQuery] = useState('')
+  const [categories, setCategories] = useState([])
+  const [selectedCategory, setSelectedCategory] = useState('')
+  const [searchInput, setSearchInput] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [pagination, setPagination] = useState({ total: 0, page: 1, limit: 6, totalPages: 1, hasNextPage: false, hasPrevPage: false })
   const [loading, setLoading] = useState(true)
-  const [apiError, setApiError] = useState(false)
-  const [orderCount, setOrderCount] = useState(() => getOrders().length)
+  const [apiError, setApiError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
+  const [orderCount, setOrderCount] = useState(0)
 
   // Testimonials state ("Kata Mereka")
   const [testimonials, setTestimonials] = useState(() => getTestimonials())
@@ -39,34 +37,80 @@ export default function HomePage() {
   const { user, logout, isAdmin } = useAuth()
   const navigate = useNavigate()
 
+  // Debounce search input (300ms) before querying REST API
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const next = searchInput.trim()
+      setDebouncedQuery(prev => {
+        if (prev !== next) {
+          setLoading(true)
+          setApiError('')
+          setPage(1)
+        }
+        return next
+      })
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [searchInput])
+
+  // Load categories & initial order count from live Supabase backend
   useEffect(() => {
     let active = true
-    getProducts()
+    getCategories()
       .then(res => {
-        if (active) {
-          const list = Array.isArray(res) ? res : res?.data || []
-          setProducts(list.length ? list : demoProducts)
+        if (active && Array.isArray(res?.data)) setCategories(res.data)
+      })
+      .catch(() => {})
+
+    fetchOrders()
+      .then(rows => {
+        if (active && Array.isArray(rows)) setOrderCount(rows.length)
+      })
+      .catch(() => {})
+
+    return () => { active = false }
+  }, [])
+
+  // Fetch products live from REST API (NO mock data fallback)
+  useEffect(() => {
+    let active = true
+
+    getProducts({
+      search: debouncedQuery,
+      category: selectedCategory,
+      page,
+      limit: 6,
+      activeOnly: 'true',
+    })
+      .then(res => {
+        if (!active) return
+        const list = Array.isArray(res?.data) ? res.data : []
+        setProducts(list)
+        setApiError('')
+        if (res?.pagination) {
+          setPagination(res.pagination)
+        } else {
+          setPagination({ total: list.length, page: 1, limit: 6, totalPages: 1, hasNextPage: false, hasPrevPage: false })
         }
       })
-      .catch(() => {
-        if (active) {
-          setApiError(true)
-          setProducts(demoProducts)
-        }
+      .catch(err => {
+        if (!active) return
+        setProducts([])
+        setApiError(err.message || 'Tidak dapat terhubung ke server API backend.')
       })
       .finally(() => {
         if (active) setLoading(false)
       })
 
     return () => { active = false }
-  }, [])
+  }, [debouncedQuery, selectedCategory, page, reloadKey])
 
-  const shownProducts = useMemo(() =>
-    (products.length ? products : demoProducts).filter(p =>
-      (p.name || '').toLowerCase().includes(query.toLowerCase()) ||
-      (p.category || '').toLowerCase().includes(query.toLowerCase())
-    )
-  , [products, query])
+  const handleCategoryChange = (catName) => {
+    setLoading(true)
+    setApiError('')
+    setSelectedCategory(catName)
+    setPage(1)
+  }
 
   const handleLogout = async () => {
     logout()
@@ -95,7 +139,6 @@ export default function HomePage() {
         </nav>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {/* Tombol Riwayat Pesanan */}
           <button
             type="button"
             onClick={() => setShowOrdersHistory(true)}
@@ -160,7 +203,7 @@ export default function HomePage() {
               <a className="text-link" href="#testimonials">Lihat Testimoni</a>
             </div>
             <div className="hero-stats">
-              <div><strong>🌿</strong><span>Pilihan bibit tanaman</span></div>
+              <div><strong>🌿</strong><span>Data Live Supabase DB</span></div>
               <div><strong>🚚</strong><span>Bisa COD & Transfer Bank</span></div>
             </div>
           </div>
@@ -173,7 +216,7 @@ export default function HomePage() {
               <strong>Rawat. Tumbuh.<br />Panen.</strong>
               <span className="plant-sprout">🌿</span>
             </div>
-            <span className="floating-note note-top">✦ Pilihan untuk kebunmu</span>
+            <span className="floating-note note-top">✦ Cloud Storage Ready</span>
             <span className="floating-note note-bottom">Growing good things</span>
           </div>
         </section>
@@ -183,7 +226,7 @@ export default function HomePage() {
           <div>
             <span>01</span>
             <strong>Beragam Pilihan Bibit</strong>
-            <p>Koleksi sayuran, buah, dan toga siap tanam.</p>
+            <p>Koleksi sayuran, buah, rempah, dan tanaman hias siap tanam.</p>
           </div>
           <div>
             <span>02</span>
@@ -201,77 +244,182 @@ export default function HomePage() {
         <section className="products-section" id="products">
           <div className="section-heading">
             <div>
-              <span className="eyebrow">KATALOG PILIHAN</span>
+              <span className="eyebrow">KATALOG PILIHAN · SUPABASE LIVE</span>
               <h2>Temukan bibit <em>favoritmu.</em></h2>
-              <p>Pilih tanaman yang ingin kamu tumbuhkan hari ini.</p>
+              <p>Menampilkan data asli langsung dari PostgreSQL Supabase &amp; Supabase Storage ({pagination.total} produk terdaftar).</p>
             </div>
             <label className="search-box">
               <span>⌕</span>
-              <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Cari nama bibit..." aria-label="Cari produk bibit" />
+              <input
+                value={searchInput}
+                onChange={e => setSearchInput(e.target.value)}
+                placeholder="Cari nama bibit (server ILIKE)..."
+                aria-label="Cari produk bibit"
+              />
             </label>
           </div>
 
-          {apiError && <div className="notice">Katalog bibit ditampilkan dalam mode siap beli. Silakan pilih bibit untuk melihat detail dan melakukan pembelian!</div>}
+          {/* Live Category Filter Chips */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '22px' }}>
+            <button
+              type="button"
+              onClick={() => handleCategoryChange('')}
+              style={{
+                border: selectedCategory === '' ? '1px solid #315f38' : '1px solid #d5e4cf',
+                background: selectedCategory === '' ? '#315f38' : '#f7faf5',
+                color: selectedCategory === '' ? '#fff' : '#2d5733',
+                borderRadius: '999px',
+                padding: '7px 16px',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              Semua Kategori
+            </button>
+            {categories.map(cat => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => handleCategoryChange(cat.name)}
+                style={{
+                  border: selectedCategory === cat.name ? '1px solid #315f38' : '1px solid #d5e4cf',
+                  background: selectedCategory === cat.name ? '#315f38' : '#f7faf5',
+                  color: selectedCategory === cat.name ? '#fff' : '#2d5733',
+                  borderRadius: '999px',
+                  padding: '7px 16px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {cat.name}
+              </button>
+            ))}
+          </div>
+
+          {apiError && (
+            <div className="notice" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+              <span>Gagal memuat katalog dari server cloud: {apiError}</span>
+              <button
+                type="button"
+                onClick={() => setReloadKey(k => k + 1)}
+                style={{ border: '1px solid #9a5b13', background: '#fff', color: '#9a5b13', borderRadius: '8px', padding: '5px 12px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Coba Lagi
+              </button>
+            </div>
+          )}
 
           {loading ? (
-            <div className="product-state">Memuat katalog bibit…</div>
-          ) : shownProducts.length ? (
-            <div className="product-grid">
-              {shownProducts.map((p, i) => (
-                <article className="product-card" key={p.id || i}>
-                  <div
-                    className={`product-art art-${i % 4}`}
-                    onClick={() => setSelectedProduct(p)}
-                    style={{ cursor: 'pointer' }}
-                    title="Klik untuk melihat detail produk"
-                  >
-                    {p.image_url ? (
-                      <img src={p.image_url} alt={p.name} />
-                    ) : (
-                      <span>{['🌶️', '🍅', '🍆', '🍈', '🍊'][i % 5]}</span>
-                    )}
-                    <span className="product-tag">{p.category || 'Bibit'}</span>
-                  </div>
-                  <div className="product-info">
-                    <h3
+            <div className="product-state">Memuat katalog bibit dari database Supabase…</div>
+          ) : products.length ? (
+            <>
+              <div className="product-grid">
+                {products.map((p, i) => (
+                  <article className="product-card" key={p.id || i}>
+                    <div
+                      className={`product-art art-${i % 4}`}
                       onClick={() => setSelectedProduct(p)}
                       style={{ cursor: 'pointer' }}
+                      title="Klik untuk melihat detail produk"
                     >
-                      {p.name || 'Produk Bibit'}
-                    </h3>
-                    <p>{p.description || 'Bibit pilihan untuk memulai budidaya tanaman.'}</p>
-                    <div className="product-bottom">
-                      <strong>{rupiah(p.price)}</strong>
-                      <div style={{ display: 'flex', gap: '6px' }}>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedProduct(p)}
-                          aria-label={`Detail ${p.name}`}
-                          style={{
-                            border: 0,
-                            background: '#eff5e9',
-                            borderRadius: '20px',
-                            padding: '8px 12px',
-                            color: '#477344',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            cursor: 'pointer'
-                          }}
-                        >
-                          Detail <span>↗</span>
-                        </button>
+                      {p.image_url ? (
+                        <img src={p.image_url} alt={p.name} />
+                      ) : (
+                        <span>{['🌶️', '🍅', '🍊', '🌿', '🌱'][i % 5]}</span>
+                      )}
+                      <span className="product-tag">{p.category || 'Bibit'}</span>
+                    </div>
+                    <div className="product-info">
+                      <h3
+                        onClick={() => setSelectedProduct(p)}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        {p.name}
+                      </h3>
+                      <p>{p.description || 'Bibit pilihan untuk memulai budidaya tanaman.'}</p>
+                      <div style={{ fontSize: '11px', color: '#617a64', marginBottom: '10px', fontWeight: 600 }}>
+                        Stok: {p.stock} unit · ID #{p.id}
+                      </div>
+                      <div className="product-bottom">
+                        <strong>{rupiah(p.price)}</strong>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedProduct(p)}
+                            aria-label={`Detail ${p.name}`}
+                            style={{
+                              border: 0,
+                              background: '#eff5e9',
+                              borderRadius: '20px',
+                              padding: '8px 12px',
+                              color: '#477344',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            Detail <span>↗</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </article>
-              ))}
+                  </article>
+                ))}
+              </div>
+
+              {/* Server-Side Pagination Controls */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '24px', flexWrap: 'wrap', gap: '12px', padding: '12px 16px', background: '#f5f9f2', borderRadius: '14px', border: '1px solid #e1ebd9' }}>
+                <span style={{ fontSize: '12px', color: '#456347', fontWeight: 600 }}>
+                  Halaman {pagination.page} dari {Math.max(1, pagination.totalPages)} · Total {pagination.total} produk (LIMIT {pagination.limit}, OFFSET {pagination.offset || 0})
+                </span>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    disabled={!pagination.hasPrevPage}
+                    onClick={() => setPage(prev => Math.max(1, prev - 1))}
+                    style={{
+                      padding: '7px 14px',
+                      borderRadius: '10px',
+                      border: '1px solid #cfe0c7',
+                      background: pagination.hasPrevPage ? '#fff' : '#edf2ea',
+                      color: pagination.hasPrevPage ? '#27532c' : '#96a897',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: pagination.hasPrevPage ? 'pointer' : 'not-allowed',
+                    }}
+                  >
+                    ← Sebelumnya
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!pagination.hasNextPage}
+                    onClick={() => setPage(prev => prev + 1)}
+                    style={{
+                      padding: '7px 14px',
+                      borderRadius: '10px',
+                      border: '1px solid #315f38',
+                      background: pagination.hasNextPage ? '#315f38' : '#edf2ea',
+                      color: pagination.hasNextPage ? '#fff' : '#96a897',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: pagination.hasNextPage ? 'pointer' : 'not-allowed',
+                    }}
+                  >
+                    Berikutnya →
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : !apiError ? (
+            <div className="product-state">
+              Tidak ada produk ditemukan{debouncedQuery ? ` untuk kata "${debouncedQuery}"` : ''}{selectedCategory ? ` pada kategori "${selectedCategory}"` : ''}.
             </div>
-          ) : (
-            <div className="product-state">Produk dengan kata "{query}" tidak ditemukan. Coba kata kunci lain.</div>
-          )}
+          ) : null}
         </section>
 
-        {/* ===================== SECTION: KATA MEREKA (TESTIMONI DENGAN ULASAN TEKS DI ATAS & FOTO SS WA DI BAWAH) ===================== */}
+        {/* ===================== SECTION: KATA MEREKA ===================== */}
         <section className="testimonials-section" id="testimonials" style={{ paddingBottom: '90px' }}>
           <div className="section-heading" style={{ alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
             <div>
@@ -321,7 +469,6 @@ export default function HomePage() {
                 }}
               >
                 <div>
-                  {/* Profil Pembeli & Bintang */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '14px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                       <div
@@ -358,7 +505,6 @@ export default function HomePage() {
                     </div>
                   </div>
 
-                  {/* Badge Bibit Yang Dibeli */}
                   {t.product && (
                     <div style={{ marginBottom: '12px' }}>
                       <span style={{ background: '#f5faef', color: '#315f38', fontSize: '11px', fontWeight: 700, padding: '4px 10px', borderRadius: '8px', border: '1px solid #dcebd4' }}>
@@ -367,7 +513,6 @@ export default function HomePage() {
                     </div>
                   )}
 
-                  {/* 1. ULASAN TEXT DI ATASNYA */}
                   <div style={{ background: '#fbfcf9', border: '1px solid #eef3ea', borderRadius: '16px', padding: '14px 16px', marginBottom: '16px', position: 'relative' }}>
                     <span style={{ position: 'absolute', top: '-10px', left: '16px', fontSize: '20px', color: '#9bb582', background: '#fbfcf9', padding: '0 4px', lineHeight: '1' }}>“</span>
                     <p style={{ fontSize: '12px', lineHeight: '1.7', color: '#334e38', margin: 0, fontStyle: 'italic' }}>
@@ -376,7 +521,6 @@ export default function HomePage() {
                   </div>
                 </div>
 
-                {/* 2. FOTO SCREENSHOT CHAT WA (SS WA) DI BAWAH TEKS */}
                 {t.ssWa && (
                   <div style={{ border: '1px solid #dbe7d4', borderRadius: '18px', overflow: 'hidden', background: '#f6faf2' }}>
                     <div style={{ padding: '8px 14px', background: '#25D366', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px', fontWeight: 800 }}>
@@ -484,7 +628,6 @@ export default function HomePage() {
         </a>
       </aside>
 
-      {/* MODAL 1: Detail Produk (Shopee Style) */}
       {selectedProduct && (
         <ProductDetailModal
           product={selectedProduct}
@@ -493,7 +636,6 @@ export default function HomePage() {
         />
       )}
 
-      {/* MODAL 2: Form Pembelian & Checkout (COD & Transfer Bank) */}
       {checkoutData && (
         <CheckoutModal
           product={checkoutData.product}
@@ -507,7 +649,6 @@ export default function HomePage() {
         />
       )}
 
-      {/* MODAL 3: Bukti Transaksi Sukses / Invoice */}
       {completedOrder && (
         <OrderSuccessModal
           order={completedOrder}
@@ -515,14 +656,12 @@ export default function HomePage() {
         />
       )}
 
-      {/* MODAL 4: Riwayat Pesanan Saya */}
       {showOrdersHistory && (
         <OrdersHistoryModal
           onClose={() => setShowOrdersHistory(false)}
         />
       )}
 
-      {/* MODAL 5: Tambah Testimoni Baru */}
       {showAddTestiModal && (
         <AddTestimonialModal
           onClose={() => setShowAddTestiModal(false)}
@@ -533,7 +672,6 @@ export default function HomePage() {
         />
       )}
 
-      {/* MODAL 6: Zoom Foto Screenshot WhatsApp */}
       {zoomImg && (
         <div
           onClick={() => setZoomImg(null)}

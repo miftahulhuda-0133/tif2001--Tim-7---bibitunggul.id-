@@ -1,6 +1,17 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
-import { getProducts, createProduct, updateProduct, deleteProduct, getOrders, getTestimonials, deleteTestimonial } from '../services/api'
+import {
+  getCategories,
+  getProducts,
+  createProduct,
+  updateProduct,
+  deleteProduct,
+  uploadProductImage,
+  getDashboardStats,
+  fetchOrders,
+  getTestimonials,
+  deleteTestimonial,
+} from '../services/api'
 import { useAuth } from '../context/AuthContext'
 import AddTestimonialModal from '../components/AddTestimonialModal'
 
@@ -34,25 +45,17 @@ const CS_TEMPLATES = [
   }
 ]
 
-// Preset foto bibit variatif
-const PRESET_BIBIT_IMAGES = [
-  { name: 'Cabai Rawit', url: 'https://images.unsplash.com/photo-1588252303782-cb80119abd6d?w=400&auto=format&fit=crop&q=80', icon: '🌶️' },
-  { name: 'Tomat Ceri', url: 'https://images.unsplash.com/photo-1592924357228-91a4daadcfea?w=400&auto=format&fit=crop&q=80', icon: '🍅' },
-  { name: 'Jeruk Buah', url: 'https://images.unsplash.com/photo-1582979512210-99b6a53386f9?w=400&auto=format&fit=crop&q=80', icon: '🍊' },
-  { name: 'Tanaman Terong', url: 'https://images.unsplash.com/photo-1615485290382-441e4d049cb5?w=400&auto=format&fit=crop&q=80', icon: '🍆' },
-  { name: 'Melon Madu', url: 'https://images.unsplash.com/photo-1571575173700-afb9492e6a50?w=400&auto=format&fit=crop&q=80', icon: '🍈' },
-  { name: 'Tanaman Herbal', url: 'https://images.unsplash.com/photo-1509316975850-ff9c5deb0cd9?w=400&auto=format&fit=crop&q=80', icon: '🌿' }
-]
-
 export default function AdminDashboard() {
   const { user, logout, isAdmin } = useAuth()
   const navigate = useNavigate()
 
-  // Navigation tab: 'products' | 'cs' | 'orders' | 'testimonials'
   const [activeTab, setActiveTab] = useState('products')
 
-  // Products state
+  // Live categories, products, pagination, and dashboard stats
+  const [categories, setCategories] = useState([])
   const [products, setProducts] = useState([])
+  const [pagination, setPagination] = useState({ total: 0, page: 1, limit: 10, totalPages: 1, hasNextPage: false, hasPrevPage: false })
+  const [dashboardStats, setDashboardStats] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [toast, setToast] = useState('')
@@ -60,15 +63,20 @@ export default function AdminDashboard() {
   const [editId, setEditId] = useState(null)
   const [form, setForm] = useState(EMPTY_FORM)
   const [productImgPreview, setProductImgPreview] = useState('')
+  const [uploadingImage, setUploadingImage] = useState(false)
   const [formLoading, setFormLoading] = useState(false)
   const [formError, setFormError] = useState('')
   const [deleteId, setDeleteId] = useState(null)
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('')
+  const [page, setPage] = useState(1)
 
-  // Orders state
-  const [orders, setOrders] = useState(() => getOrders())
+  // Orders state (live from Supabase)
+  const [orders, setOrders] = useState([])
+  const [ordersLoading, setOrdersLoading] = useState(false)
 
-  // Testimonials state ("Kata Mereka")
+  // Testimonials state
   const [testimonials, setTestimonials] = useState(() => getTestimonials())
   const [showAddTestiModal, setShowAddTestiModal] = useState(false)
   const [zoomImg, setZoomImg] = useState(null)
@@ -78,33 +86,64 @@ export default function AdminDashboard() {
   const [csCustomMsg, setCsCustomMsg] = useState(CS_TEMPLATES[0].text)
   const [copiedIdx, setCopiedIdx] = useState(null)
 
-  const loadOrders = () => {
-    const list = getOrders()
-    setOrders(list)
-  }
-
-  const loadTestimonials = () => {
-    const list = getTestimonials()
-    setTestimonials(list)
-  }
-
   const showToastMsg = (msg) => {
     setToast(msg)
     setTimeout(() => setToast(''), 4000)
   }
 
-  const fetchProducts = async () => {
+  // Debounce admin table search
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim())
+      setPage(1)
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [search])
+
+  const loadDashboardStats = useCallback(async () => {
+    try {
+      const res = await getDashboardStats()
+      if (res?.data) setDashboardStats(res.data)
+    } catch (e) {
+      console.warn('Gagal memuat statistik dasbor:', e.message)
+    }
+  }, [])
+
+  const loadOrders = useCallback(async () => {
+    setOrdersLoading(true)
+    try {
+      const rows = await fetchOrders({ limit: 50 })
+      setOrders(rows)
+    } catch (e) {
+      setError('Gagal memuat pesanan: ' + e.message)
+    } finally {
+      setOrdersLoading(false)
+    }
+  }, [])
+
+  const fetchProducts = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
-      const res = await getProducts()
-      const list = Array.isArray(res) ? res : res?.data || []
+      const res = await getProducts({
+        search: debouncedSearch,
+        category: categoryFilter,
+        page,
+        limit: 10,
+      })
+      const list = Array.isArray(res?.data) ? res.data : []
       setProducts(list)
+      if (res?.pagination) setPagination(res.pagination)
     } catch (e) {
-      setError('Gagal memuat produk: ' + e.message)
+      setError('Gagal memuat produk dari Supabase: ' + e.message)
+      setProducts([])
     } finally {
       setLoading(false)
     }
+  }, [debouncedSearch, categoryFilter, page])
+
+  const loadTestimonials = () => {
+    setTestimonials(getTestimonials())
   }
 
   useEffect(() => {
@@ -112,23 +151,49 @@ export default function AdminDashboard() {
       navigate('/admin/login')
       return
     }
-    let isMounted = true
-    getProducts()
+    let active = true
+    getCategories()
+      .then(res => { if (active && Array.isArray(res?.data)) setCategories(res.data) })
+      .catch(e => { console.warn('Gagal memuat kategori:', e.message) })
+
+    getDashboardStats()
+      .then(res => { if (active && res?.data) setDashboardStats(res.data) })
+      .catch(e => { console.warn('Gagal memuat statistik dasbor:', e.message) })
+
+    fetchOrders({ limit: 50 })
+      .then(rows => { if (active) setOrders(rows) })
+      .catch(e => { if (active) setError('Gagal memuat pesanan: ' + e.message) })
+
+    return () => { active = false }
+  }, [isAdmin, navigate])
+
+  useEffect(() => {
+    if (!isAdmin()) return
+    let active = true
+    getProducts({
+      search: debouncedSearch,
+      category: categoryFilter,
+      page,
+      limit: 10,
+    })
       .then(res => {
-        if (isMounted) {
-          const list = Array.isArray(res) ? res : res?.data || []
-          setProducts(list)
-        }
+        if (!active) return
+        const list = Array.isArray(res?.data) ? res.data : []
+        setProducts(list)
+        setError('')
+        if (res?.pagination) setPagination(res.pagination)
       })
       .catch(e => {
-        if (isMounted) setError('Gagal memuat produk: ' + e.message)
+        if (!active) return
+        setError('Gagal memuat produk dari Supabase: ' + e.message)
+        setProducts([])
       })
       .finally(() => {
-        if (isMounted) setLoading(false)
+        if (active) setLoading(false)
       })
-    return () => { isMounted = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+
+    return () => { active = false }
+  }, [isAdmin, debouncedSearch, categoryFilter, page])
 
   const handleLogout = () => {
     logout()
@@ -136,7 +201,8 @@ export default function AdminDashboard() {
   }
 
   const openCreate = () => {
-    setForm(EMPTY_FORM)
+    const defaultCategory = categories[0]?.name || 'Sayuran'
+    setForm({ ...EMPTY_FORM, category: defaultCategory })
     setProductImgPreview('')
     setEditId(null)
     setFormError('')
@@ -147,9 +213,9 @@ export default function AdminDashboard() {
     setForm({
       name: p.name || '',
       description: p.description || '',
-      price: p.price || '',
-      stock: p.stock || '',
-      category: p.category || 'Sayuran',
+      price: p.price ?? '',
+      stock: p.stock ?? '',
+      category: p.category || categories[0]?.name || 'Sayuran',
       image_url: p.image_url || ''
     })
     setProductImgPreview(p.image_url || '')
@@ -163,62 +229,74 @@ export default function AdminDashboard() {
     setEditId(null)
     setProductImgPreview('')
     setForm(EMPTY_FORM)
+    setFormError('')
   }
 
   const handleChange = e => setForm(prev => ({ ...prev, [e.target.name]: e.target.value }))
 
-  // Handler Upload Foto Lokal dari Laptop/HP
-  const handleProductImageUpload = (e) => {
+  // Upload Foto Produk ke Supabase Storage melalui REST API (multer memory buffer)
+  const handleProductImageUpload = async (e) => {
     const file = e.target.files?.[0]
     if (!file) return
 
-    if (!file.type.startsWith('image/')) {
-      setFormError('Harap pilih file gambar (JPG, PNG, WebP, SVG)')
+    const allowed = ['image/jpeg', 'image/png', 'image/webp']
+    if (!allowed.includes(file.type)) {
+      setFormError('Hanya berkas JPEG, PNG, atau WebP yang diizinkan')
       return
     }
 
     if (file.size > 5 * 1024 * 1024) {
-      setFormError('Ukuran file maksimal 5MB')
+      setFormError('Ukuran berkas maksimal 5MB')
       return
     }
 
-    const reader = new FileReader()
-    reader.onload = () => {
-      const dataUrl = reader.result
-      setProductImgPreview(dataUrl)
-      setForm(prev => ({ ...prev, image_url: dataUrl }))
-      setFormError('')
+    setUploadingImage(true)
+    setFormError('')
+    try {
+      const res = await uploadProductImage(file)
+      const cloudUrl = res?.data?.publicUrl || res?.data?.image_url
+      if (!cloudUrl) throw new Error('Server tidak mengembalikan URL gambar cloud')
+      setProductImgPreview(cloudUrl)
+      setForm(prev => ({ ...prev, image_url: cloudUrl }))
+      showToastMsg('✓ Foto berhasil diunggah ke Supabase Storage!')
+    } catch (err) {
+      setFormError(err.message || 'Gagal mengunggah gambar ke Supabase Storage')
+    } finally {
+      setUploadingImage(false)
     }
-    reader.readAsDataURL(file)
   }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     setFormError('')
     if (!form.name.trim()) return setFormError('Nama bibit tanaman wajib diisi')
-    if (!form.price || isNaN(Number(form.price)) || Number(form.price) <= 0) return setFormError('Harga harus berupa angka lebih dari 0')
+    if (form.price === '' || Number.isNaN(Number(form.price)) || Number(form.price) <= 0) {
+      return setFormError('Harga harus berupa angka lebih dari 0')
+    }
 
     setFormLoading(true)
     try {
       const payload = {
-        ...form,
+        name: form.name.trim(),
+        description: form.description,
+        category: form.category,
         image_url: form.image_url || productImgPreview || '',
         price: Number(form.price),
-        stock: Number(form.stock) || 0
+        stock: Number(form.stock) || 0,
       }
 
       if (editId) {
         await updateProduct(editId, payload)
-        showToastMsg(`✓ Berhasil memperbarui data: ${payload.name}`)
+        showToastMsg(`✓ Berhasil memperbarui data di Supabase: ${payload.name}`)
       } else {
         await createProduct(payload)
-        showToastMsg(`✓ Berhasil menambahkan produk baru: ${payload.name}`)
+        showToastMsg(`✓ Berhasil menambahkan produk baru ke Supabase: ${payload.name}`)
       }
 
-      await fetchProducts()
+      await Promise.all([fetchProducts(), loadDashboardStats()])
       closeForm()
-    } catch (e) {
-      setFormError(e.message || 'Gagal menyimpan produk')
+    } catch (err) {
+      setFormError(err.message || 'Gagal menyimpan produk')
     } finally {
       setFormLoading(false)
     }
@@ -229,10 +307,10 @@ export default function AdminDashboard() {
       const target = products.find(p => p.id === id)
       await deleteProduct(id)
       setDeleteId(null)
-      showToastMsg(`✓ Produk "${target?.name || ''}" berhasil dihapus`)
-      await fetchProducts()
-    } catch (e) {
-      setError('Gagal menghapus: ' + e.message)
+      showToastMsg(`✓ Produk "${target?.name || ''}" berhasil dihapus dari Supabase`)
+      await Promise.all([fetchProducts(), loadDashboardStats()])
+    } catch (err) {
+      setError('Gagal menghapus: ' + err.message)
     }
   }
 
@@ -274,10 +352,7 @@ export default function AdminDashboard() {
     window.open(`https://wa.me/${phone}?text=${msg}`, '_blank')
   }
 
-  const filtered = products.filter(p =>
-    (p.name || '').toLowerCase().includes(search.toLowerCase()) ||
-    (p.category || '').toLowerCase().includes(search.toLowerCase())
-  )
+  const summary = dashboardStats?.summary
 
   return (
     <div className="min-h-screen bg-[#f4f7f0] text-[#1d3b29] font-sans">
@@ -289,10 +364,10 @@ export default function AdminDashboard() {
             <div className="flex items-center gap-2">
               <span className="text-white font-extrabold tracking-tight text-lg">Bibit<span className="text-[#79a94b]">Unggul</span></span>
               <span className="bg-[#79a94b30] text-[#9bcf6b] text-[10px] font-bold px-2 py-0.5 rounded border border-[#79a94b50]">
-                ADMIN
+                ADMIN · CLOUD LIVE
               </span>
             </div>
-            <p className="text-[11px] text-[#719379]">Panel Kontrol, CRUD Produk, Upload Foto Lokal & CS Pembeli</p>
+            <p className="text-[11px] text-[#719379]">CRUD Supabase PostgreSQL, Upload Cloud Storage &amp; Statistik COUNT/SUM</p>
           </div>
         </div>
 
@@ -318,18 +393,17 @@ export default function AdminDashboard() {
 
       {/* Main Container */}
       <main className="max-w-6xl mx-auto px-4 py-8">
-        {/* Banner Notification / Toast */}
         {toast && (
-          <div className="mb-6 p-4 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl font-medium text-sm flex items-center justify-between shadow-sm animate-fade-in">
+          <div className="mb-6 p-4 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl font-medium text-sm flex items-center justify-between shadow-sm">
             <span>{toast}</span>
-            <button onClick={() => setToast('')} className="text-emerald-600 font-bold ml-4">✕</button>
+            <button onClick={() => setToast('')} className="text-emerald-600 font-bold ml-4 cursor-pointer">✕</button>
           </div>
         )}
 
         {error && (
           <div className="mb-6 p-4 bg-red-50 border border-red-300 text-red-800 rounded-xl text-sm flex items-center justify-between">
             <span>{error}</span>
-            <button onClick={() => setError('')} className="text-red-600 font-bold ml-4">✕</button>
+            <button onClick={() => setError('')} className="text-red-600 font-bold ml-4 cursor-pointer">✕</button>
           </div>
         )}
 
@@ -339,21 +413,27 @@ export default function AdminDashboard() {
             type="button"
             onClick={() => setActiveTab('products')}
             className={`py-2 px-4 rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center gap-2 ${
-              activeTab === 'products'
-                ? 'bg-[#315f38] text-white shadow-sm'
-                : 'text-[#355b38] hover:bg-[#d8e6d1]'
+              activeTab === 'products' ? 'bg-[#315f38] text-white shadow-sm' : 'text-[#355b38] hover:bg-[#d8e6d1]'
             }`}
           >
-            <span>📦</span> Manajemen Produk ({products.length})
+            <span>📦</span> Manajemen Produk ({summary?.totalProducts ?? pagination.total})
           </button>
 
           <button
             type="button"
-            onClick={() => { setActiveTab('testimonials'); loadTestimonials(); }}
+            onClick={() => { setActiveTab('orders'); loadOrders() }}
             className={`py-2 px-4 rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center gap-2 ${
-              activeTab === 'testimonials'
-                ? 'bg-[#315f38] text-white shadow-sm'
-                : 'text-[#355b38] hover:bg-[#d8e6d1]'
+              activeTab === 'orders' ? 'bg-[#315f38] text-white shadow-sm' : 'text-[#355b38] hover:bg-[#d8e6d1]'
+            }`}
+          >
+            <span>📋</span> Pesanan Masuk ({summary?.totalOrders ?? orders.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setActiveTab('testimonials'); loadTestimonials() }}
+            className={`py-2 px-4 rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center gap-2 ${
+              activeTab === 'testimonials' ? 'bg-[#315f38] text-white shadow-sm' : 'text-[#355b38] hover:bg-[#d8e6d1]'
             }`}
           >
             <span>💬</span> Kata Mereka / Testimoni ({testimonials.length})
@@ -363,413 +443,241 @@ export default function AdminDashboard() {
             type="button"
             onClick={() => setActiveTab('cs')}
             className={`py-2 px-4 rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center gap-2 ${
-              activeTab === 'cs'
-                ? 'bg-[#315f38] text-white shadow-sm'
-                : 'text-[#355b38] hover:bg-[#d8e6d1]'
+              activeTab === 'cs' ? 'bg-[#315f38] text-white shadow-sm' : 'text-[#355b38] hover:bg-[#d8e6d1]'
             }`}
           >
-            <span>📱</span> Pusat CS Admin (0851-7118-9558)
-          </button>
-
-          <button
-            type="button"
-            onClick={() => { setActiveTab('orders'); loadOrders(); }}
-            className={`py-2 px-4 rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center gap-2 ${
-              activeTab === 'orders'
-                ? 'bg-[#315f38] text-white shadow-sm'
-                : 'text-[#355b38] hover:bg-[#d8e6d1]'
-            }`}
-          >
-            <span>📋</span> Pesanan Masuk ({orders.length})
+            <span>📱</span> Pusat CS Admin
           </button>
         </div>
 
-        {/* ===================== TAB 1: CRUD PRODUK ===================== */}
+        {/* ===================== TAB 1: CRUD PRODUK & STATISTIK ===================== */}
         {activeTab === 'products' && (
           <div>
-            {/* Title & Action */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
               <div>
-                <h1 className="text-2xl font-extrabold text-[#183d29]">Katalog & Manajemen Bibit</h1>
-                <p className="text-sm text-[#5f7462]">Kelola data bibit tanaman dengan foto lokal variatif (Create, Read, Update, Delete)</p>
+                <h1 className="text-2xl font-extrabold text-[#183d29]">Dasbor Ringkasan &amp; Manajemen Bibit</h1>
+                <p className="text-sm text-[#5f7462]">Statistik real-time dari endpoint <code>GET /api/dashboard/stats</code> (COUNT/SUM) &amp; Supabase Storage</p>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   onClick={openCreate}
                   className="px-4 py-2.5 bg-[#315f38] hover:bg-[#254b2b] text-white font-bold text-sm rounded-xl flex items-center gap-2 shadow-sm transition-all cursor-pointer"
                 >
-                  <span>+</span> Tambah Bibit Baru (Upload Foto)
+                  <span>+</span> Tambah Bibit Baru (Cloud Upload)
                 </button>
               </div>
             </div>
 
-            {/* Stats Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
+            {/* Live Stats Grid from GET /api/dashboard/stats */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
               <div className="bg-white p-5 rounded-2xl border border-[#e1e9dc] shadow-xs flex items-center gap-4">
                 <div className="w-12 h-12 rounded-xl bg-[#eff5e9] flex items-center justify-center text-2xl">📦</div>
                 <div>
-                  <div className="text-2xl font-extrabold text-[#1d3b29]">{products.length}</div>
-                  <div className="text-xs text-[#758474]">Total Bibit Terdaftar</div>
+                  <div className="text-2xl font-extrabold text-[#1d3b29]">{summary?.totalProducts ?? '—'}</div>
+                  <div className="text-xs text-[#758474]">Total Bibit (COUNT)</div>
                 </div>
               </div>
               <div className="bg-white p-5 rounded-2xl border border-[#e1e9dc] shadow-xs flex items-center gap-4">
-                <div className="w-12 h-12 rounded-xl bg-[#eef7ee] flex items-center justify-center text-2xl">🏷️</div>
+                <div className="w-12 h-12 rounded-xl bg-[#eef7ee] flex items-center justify-center text-2xl">🌱</div>
                 <div>
-                  <div className="text-2xl font-extrabold text-[#315f38]">
-                    {[...new Set(products.map(p => p.category).filter(Boolean))].length}
-                  </div>
-                  <div className="text-xs text-[#758474]">Kategori Tanaman</div>
+                  <div className="text-2xl font-extrabold text-[#315f38]">{summary?.totalStock ?? '—'}</div>
+                  <div className="text-xs text-[#758474]">Total Stok Unit (SUM)</div>
                 </div>
               </div>
               <div className="bg-white p-5 rounded-2xl border border-[#e1e9dc] shadow-xs flex items-center gap-4">
-                <div className="w-12 h-12 rounded-xl bg-[#f5faef] flex items-center justify-center text-2xl">🌱</div>
+                <div className="w-12 h-12 rounded-xl bg-[#f5faef] flex items-center justify-center text-2xl">🧾</div>
                 <div>
-                  <div className="text-2xl font-extrabold text-[#4f803b]">
-                    {products.reduce((acc, p) => acc + (Number(p.stock) || 0), 0)}
-                  </div>
-                  <div className="text-xs text-[#758474]">Total Stok Unit Tersedia</div>
+                  <div className="text-2xl font-extrabold text-[#2b5e36]">{summary?.totalOrders ?? '—'}</div>
+                  <div className="text-xs text-[#758474]">Total Pesanan ({summary?.totalItemsSold ?? 0} terjual)</div>
+                </div>
+              </div>
+              <div className="bg-white p-5 rounded-2xl border border-[#e1e9dc] shadow-xs flex items-center gap-4">
+                <div className="w-12 h-12 rounded-xl bg-[#f0f9f1] flex items-center justify-center text-2xl">💰</div>
+                <div>
+                  <div className="text-lg font-extrabold text-[#1e5c2b]">{summary ? rupiah(summary.totalRevenue) : '—'}</div>
+                  <div className="text-xs text-[#758474]">Omzet Aktif · Nilai Stok {dashboardStats?.products ? rupiah(dashboardStats.products.totalInventoryValue) : '—'}</div>
                 </div>
               </div>
             </div>
+
+            {/* Category Breakdown Strip */}
+            {dashboardStats?.products?.byCategory?.length > 0 && (
+              <div className="mb-6 bg-white rounded-2xl border border-[#e3ebd9] p-4 flex flex-wrap items-center gap-3">
+                <span className="text-xs font-extrabold text-[#2f5b34] uppercase tracking-wider mr-2">Agregasi Kategori:</span>
+                {dashboardStats.products.byCategory.map(cat => (
+                  <div key={cat.category} className="px-3 py-1.5 rounded-xl bg-[#f4f9f1] border border-[#d7e6cf] text-xs font-semibold text-[#234a28]">
+                    {cat.category}: <strong>{cat.count}</strong> produk · {cat.totalStock} stok · {rupiah(cat.inventoryValue)}
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Data Table Card */}
             <div className="bg-white rounded-2xl border border-[#e3ebd9] shadow-sm overflow-hidden">
               <div className="p-4 sm:p-5 border-b border-[#e8eee4] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-[#fafcfa]">
-                <div className="relative flex-1 max-w-sm">
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-sm">⌕</span>
-                  <input
-                    type="text"
-                    value={search}
-                    onChange={e => setSearch(e.target.value)}
-                    placeholder="Cari nama bibit atau kategori..."
-                    className="w-full pl-9 pr-4 py-2 border border-[#dce5d6] rounded-xl text-xs sm:text-sm outline-none focus:border-[#79a94b] bg-white"
-                  />
+                <div className="flex flex-wrap items-center gap-2 flex-1">
+                  <div className="relative flex-1 min-w-[200px] max-w-sm">
+                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-sm">⌕</span>
+                    <input
+                      type="text"
+                      value={search}
+                      onChange={e => setSearch(e.target.value)}
+                      placeholder="Cari nama bibit (ILIKE)..."
+                      className="w-full pl-9 pr-4 py-2 border border-[#dce5d6] rounded-xl text-xs sm:text-sm outline-none focus:border-[#79a94b] bg-white"
+                    />
+                  </div>
+                  <select
+                    value={categoryFilter}
+                    onChange={e => { setCategoryFilter(e.target.value); setPage(1) }}
+                    className="border border-[#dce5d6] rounded-xl px-3 py-2 text-xs sm:text-sm outline-none focus:border-[#79a94b] bg-white font-medium"
+                  >
+                    <option value="">Semua Kategori</option>
+                    {categories.map(c => (
+                      <option key={c.id} value={c.name}>{c.name}</option>
+                    ))}
+                  </select>
                 </div>
                 <button
-                  onClick={fetchProducts}
-                  className="text-xs text-[#52744b] font-semibold hover:underline flex items-center gap-1 self-end sm:self-center"
+                  onClick={() => { fetchProducts(); loadDashboardStats() }}
+                  className="text-xs text-[#52744b] font-semibold hover:underline flex items-center gap-1 self-end sm:self-center cursor-pointer"
                 >
-                  🔄 Refresh Data
+                  🔄 Refresh Cloud Data
                 </button>
               </div>
 
               {loading ? (
-                <div className="p-12 text-center text-gray-500 text-sm">Memuat data produk...</div>
-              ) : filtered.length === 0 ? (
+                <div className="p-12 text-center text-gray-500 text-sm">Memuat data produk dari Supabase...</div>
+              ) : products.length === 0 ? (
                 <div className="p-12 text-center text-gray-500">
                   <p className="text-base font-semibold text-[#1d3b29]">Tidak ada data bibit</p>
                   <p className="text-xs text-gray-400 mt-1">
-                    {search ? `Tidak ada bibit yang cocok dengan "${search}"` : 'Belum ada produk. Tambahkan produk pertama Anda!'}
+                    {debouncedSearch ? `Tidak ada bibit yang cocok dengan "${debouncedSearch}"` : 'Belum ada produk di database cloud.'}
                   </p>
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="bg-[#f5f8f2] text-[#4d6350] text-[11px] font-bold uppercase tracking-wider border-b border-[#e6eee0]">
-                        <th className="py-3.5 px-4 w-12">#</th>
-                        <th className="py-3.5 px-4">Foto & Nama Bibit</th>
-                        <th className="py-3.5 px-4">Kategori</th>
-                        <th className="py-3.5 px-4">Harga</th>
-                        <th className="py-3.5 px-4">Stok</th>
-                        <th className="py-3.5 px-4 text-center">Aksi</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#edf3e8]">
-                      {filtered.map((item, index) => (
-                        <tr key={item.id} className="hover:bg-[#fcfdfa] transition-colors">
-                          <td className="py-4 px-4 text-xs text-[#7b917c] font-medium">{index + 1}</td>
-                          <td className="py-4 px-4">
-                            <div className="flex items-center gap-3">
-                              {/* Thumbnail Foto Lokal Produk */}
-                              <div className="w-12 h-12 rounded-xl bg-[#eff5e9] border border-[#d6e5cd] flex items-center justify-center overflow-hidden shrink-0 shadow-xs">
-                                {item.image_url ? (
-                                  <img src={item.image_url} alt={item.name} className="w-full h-full object-cover" />
-                                ) : (
-                                  <span className="text-2xl">🌱</span>
-                                )}
-                              </div>
-                              <div>
-                                <div className="font-bold text-[#1d3b29] text-sm">{item.name}</div>
-                                {item.description && (
-                                  <div className="text-xs text-[#718572] line-clamp-1 max-w-xs">{item.description}</div>
-                                )}
-                              </div>
-                            </div>
-                          </td>
-                          <td className="py-4 px-4">
-                            <span className="inline-block bg-[#eff6ea] text-[#3e6837] text-xs font-semibold px-2.5 py-1 rounded-full border border-[#d7e8cb]">
-                              {item.category || 'Bibit'}
-                            </span>
-                          </td>
-                          <td className="py-4 px-4 font-bold text-[#2e5d34]">{rupiah(item.price)}</td>
-                          <td className="py-4 px-4">
-                            <span className={`font-semibold ${Number(item.stock) === 0 ? 'text-red-600' : 'text-[#1d3b29]'}`}>
-                              {item.stock} unit
-                            </span>
-                            {Number(item.stock) === 0 && <span className="ml-1 text-xs text-red-500 font-bold">(Habis)</span>}
-                          </td>
-                          <td className="py-4 px-4 text-center">
-                            <div className="inline-flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => openEdit(item)}
-                                className="px-2.5 py-1.5 text-xs font-bold text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg transition-colors cursor-pointer"
-                              >
-                                ✏️ Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeleteId(item.id)}
-                                className="px-2.5 py-1.5 text-xs font-bold text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer"
-                              >
-                                🗑️ Hapus
-                              </button>
-                            </div>
-                          </td>
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr className="bg-[#f5f8f2] text-[#4d6350] text-[11px] font-bold uppercase tracking-wider border-b border-[#e6eee0]">
+                          <th className="py-3.5 px-4 w-16">ID</th>
+                          <th className="py-3.5 px-4">Foto Cloud &amp; Nama Bibit</th>
+                          <th className="py-3.5 px-4">Kategori (FK)</th>
+                          <th className="py-3.5 px-4">Harga</th>
+                          <th className="py-3.5 px-4">Stok</th>
+                          <th className="py-3.5 px-4 text-center">Aksi</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y divide-[#edf3e8]">
+                        {products.map((item) => (
+                          <tr key={item.id} className="hover:bg-[#fcfdfa] transition-colors">
+                            <td className="py-4 px-4 text-xs text-[#7b917c] font-mono font-bold">#{item.id}</td>
+                            <td className="py-4 px-4">
+                              <div className="flex items-center gap-3">
+                                <div className="w-12 h-12 rounded-xl bg-[#eff5e9] border border-[#d6e5cd] flex items-center justify-center overflow-hidden shrink-0 shadow-xs">
+                                  {item.image_url ? (
+                                    <img src={item.image_url} alt={item.name} className="w-full h-full object-cover" />
+                                  ) : (
+                                    <span className="text-2xl">🌱</span>
+                                  )}
+                                </div>
+                                <div>
+                                  <div className="font-bold text-[#1d3b29] text-sm">{item.name}</div>
+                                  {item.description && (
+                                    <div className="text-xs text-[#718572] line-clamp-1 max-w-xs">{item.description}</div>
+                                  )}
+                                  {item.image_url && item.image_url.includes('supabase.co/storage') && (
+                                    <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">☁ Supabase Storage</div>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-4 px-4">
+                              <span className="inline-block bg-[#eff6ea] text-[#3e6837] text-xs font-semibold px-2.5 py-1 rounded-full border border-[#d7e8cb]">
+                                {item.category || 'Lainnya'}
+                              </span>
+                            </td>
+                            <td className="py-4 px-4 font-bold text-[#2e5d34]">{rupiah(item.price)}</td>
+                            <td className="py-4 px-4">
+                              <span className={`font-semibold ${Number(item.stock) === 0 ? 'text-red-600' : 'text-[#1d3b29]'}`}>
+                                {item.stock} unit
+                              </span>
+                              {Number(item.stock) === 0 && <span className="ml-1 text-xs text-red-500 font-bold">(Habis)</span>}
+                            </td>
+                            <td className="py-4 px-4 text-center">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openEdit(item)}
+                                  className="px-2.5 py-1.5 text-xs font-bold text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg transition-colors cursor-pointer"
+                                >
+                                  ✏️ Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteId(item.id)}
+                                  className="px-2.5 py-1.5 text-xs font-bold text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer"
+                                >
+                                  🗑️ Hapus
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="px-5 py-3 border-t border-[#e8eee4] bg-[#fafcfa] flex items-center justify-between text-xs text-[#557058]">
+                    <span>Halaman {pagination.page} / {Math.max(1, pagination.totalPages)} · Total {pagination.total} produk</span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={!pagination.hasPrevPage}
+                        onClick={() => setPage(p => Math.max(1, p - 1))}
+                        className="px-3 py-1 rounded-lg border border-[#d6e3cf] bg-white disabled:opacity-40 cursor-pointer"
+                      >
+                        ← Prev
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!pagination.hasNextPage}
+                        onClick={() => setPage(p => p + 1)}
+                        className="px-3 py-1 rounded-lg border border-[#d6e3cf] bg-white disabled:opacity-40 cursor-pointer"
+                      >
+                        Next →
+                      </button>
+                    </div>
+                  </div>
+                </>
               )}
             </div>
           </div>
         )}
 
-        {/* ===================== TAB 2: KELOLA TESTIMONI "KATA MEREKA" ===================== */}
-        {activeTab === 'testimonials' && (
-          <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h1 className="text-2xl font-extrabold text-[#183d29]">Kelola Testimoni ("Kata Mereka")</h1>
-                <p className="text-sm text-[#5f7462]">
-                  Kelola ulasan teks dan foto screenshot chat WhatsApp pembeli yang ditampilkan di beranda web utama.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAddTestiModal(true)}
-                className="px-4 py-2.5 bg-[#315f38] hover:bg-[#254b2b] text-white font-bold text-xs sm:text-sm rounded-xl flex items-center gap-2 shadow-sm transition-all cursor-pointer self-start"
-              >
-                <span>+</span> Tambah Testimoni & SS WA
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {testimonials.map(t => (
-                <div
-                  key={t.id}
-                  className="bg-white rounded-2xl border border-[#e1ebd8] shadow-xs p-5 flex flex-col justify-between space-y-4"
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <h4 className="font-extrabold text-sm text-[#183d29]">{t.name}</h4>
-                        <span className="text-[11px] text-gray-500">{t.city}</span>
-                      </div>
-                      <span className="text-amber-500 font-bold text-xs">
-                        {'★'.repeat(t.rating || 5)}
-                      </span>
-                    </div>
-
-                    {t.product && (
-                      <span className="inline-block text-[10px] font-bold text-[#2d5b32] bg-[#f0f7ec] px-2 py-0.5 rounded border border-[#d3e5cd]">
-                        🌱 {t.product}
-                      </span>
-                    )}
-
-                    <div className="p-3 bg-[#fafcf9] border border-[#eef4ea] rounded-xl text-xs text-[#314a34] italic leading-relaxed">
-                      "{t.reviewText}"
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <span className="text-[10px] font-bold text-gray-400 block uppercase tracking-wider">
-                      Foto Screenshot Chat WhatsApp:
-                    </span>
-                    {t.ssWa ? (
-                      <div
-                        onClick={() => setZoomImg(t.ssWa)}
-                        className="relative rounded-xl overflow-hidden border border-[#d3e2cd] max-h-36 bg-black/5 cursor-zoom-in group"
-                        title="Klik untuk memperbesar"
-                      >
-                        <img
-                          src={t.ssWa}
-                          alt={`SS WA ${t.name}`}
-                          className="w-full h-32 object-cover group-hover:scale-105 transition-transform duration-300"
-                        />
-                        <span className="absolute bottom-1.5 right-1.5 bg-black/60 text-white text-[9px] px-2 py-0.5 rounded backdrop-blur-xs font-semibold">
-                          🔍 Perbesar
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="p-4 text-center text-xs text-gray-400 border border-dashed rounded-xl">
-                        Tidak ada foto SS WA
-                      </div>
-                    )}
-
-                    <div className="pt-2 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteTestimonial(t.id)}
-                        className="px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer"
-                      >
-                        🗑️ Hapus Testimoni
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* ===================== TAB 3: PUSAT CS ADMIN & WHATSAPP ===================== */}
-        {activeTab === 'cs' && (
-          <div className="space-y-6">
-            <div>
-              <h1 className="text-2xl font-extrabold text-[#183d29]">Pusat Layanan CS & WhatsApp</h1>
-              <p className="text-sm text-[#5f7462]">
-                Fitur komunikasi agar pembeli dapat berkonsultasi, tanya stok, dan konfirmasi metode COD / Transfer sebelum membeli.
-              </p>
-            </div>
-
-            <div className="p-6 bg-linear-to-r from-[#173e27] to-[#255e39] text-white rounded-3xl shadow-lg border border-[#34704b] flex flex-col md:flex-row md:items-center justify-between gap-6">
-              <div className="flex items-center gap-4">
-                <div className="w-16 h-16 rounded-2xl bg-white/10 backdrop-blur-xs flex items-center justify-center text-3xl">
-                  📱
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs uppercase tracking-wider font-extrabold text-[#9bcf6b]">Customer Service Resmi</span>
-                    <span className="bg-emerald-500/30 text-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-400/40">
-                      Aktif 🟢
-                    </span>
-                  </div>
-                  <h3 className="text-2xl font-black tracking-tight mt-0.5 font-mono">{CS_PHONE}</h3>
-                  <p className="text-xs text-[#b8d6be] mt-1">Nomor ini terpasang di Web Utama, Detail Produk, dan Form Checkout.</p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <a
-                  href={`https://wa.me/${CS_PHONE_INT}?text=Halo%20Admin%20BibitUnggul,%20saya%20ingin%20tes%20koneksi%20CS%20WhatsApp.`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-4 py-2.5 bg-[#25D366] hover:bg-[#1faa53] text-white font-extrabold text-xs rounded-xl shadow-md transition-all flex items-center gap-2"
-                >
-                  <span>💬</span> Buka WhatsApp Web ↗
-                </a>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="bg-white p-6 rounded-2xl border border-[#e2ebd8] shadow-sm">
-                <h3 className="font-extrabold text-[#1d3b29] text-base mb-1 flex items-center gap-2">
-                  <span>⚡</span> Kirim Pesan Cepat ke Calon Pembeli
-                </h3>
-                <p className="text-xs text-[#667e69] mb-4">
-                  Hubungi nomor WhatsApp pembeli yang meminta konfirmasi sebelum transaksi:
-                </p>
-
-                <form onSubmit={handleSendDirectWA} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-[#2d5232] mb-1">Nomor WhatsApp Pembeli</label>
-                    <input
-                      type="tel"
-                      value={csTargetPhone}
-                      onChange={e => setCsTargetPhone(e.target.value)}
-                      placeholder="Contoh: 08123456789 atau 628123456789"
-                      className="w-full border border-[#dce5d6] rounded-xl px-3.5 py-2.5 text-xs outline-none focus:border-[#79a94b]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-[#2d5232] mb-1">Isi Pesan Konfirmasi / Bantuan</label>
-                    <textarea
-                      rows="4"
-                      value={csCustomMsg}
-                      onChange={e => setCsCustomMsg(e.target.value)}
-                      className="w-full border border-[#dce5d6] rounded-xl px-3.5 py-2 text-xs outline-none focus:border-[#79a94b] resize-none"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="w-full py-3 bg-[#315f38] hover:bg-[#23482a] text-white font-extrabold text-xs rounded-xl shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <span>📱</span> Kirim Pesan via WhatsApp Sekarang
-                  </button>
-                </form>
-              </div>
-
-              <div className="bg-white p-6 rounded-2xl border border-[#e2ebd8] shadow-sm space-y-3">
-                <h3 className="font-extrabold text-[#1d3b29] text-base mb-1 flex items-center gap-2">
-                  <span>📋</span> Template Balasan Konfirmasi Sebelum Beli
-                </h3>
-                <p className="text-xs text-[#667e69] mb-3">
-                  Pilih salah satu template untuk dimasukkan ke pesan atau disalin langsung:
-                </p>
-
-                <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
-                  {CS_TEMPLATES.map((tmpl, idx) => (
-                    <div
-                      key={tmpl.title}
-                      className="p-3.5 rounded-xl border border-[#e4eedb] bg-[#fafcf9] hover:bg-[#f3f8ee] transition-colors"
-                    >
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="font-bold text-xs text-[#1e4425]">{tmpl.title}</span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setCsCustomMsg(tmpl.text)}
-                            className="text-[10px] text-[#305934] font-bold px-2 py-1 rounded bg-[#e8f2e4] hover:bg-[#d6e8ce] cursor-pointer"
-                          >
-                            Pakai
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyTemplate(tmpl.text, idx)}
-                            className="text-[10px] text-emerald-800 font-bold px-2 py-1 rounded bg-emerald-100 hover:bg-emerald-200 cursor-pointer"
-                          >
-                            {copiedIdx === idx ? '✓ Tersalin' : 'Salin'}
-                          </button>
-                        </div>
-                      </div>
-                      <p className="text-[11px] text-[#5e7762] leading-snug line-clamp-2">{tmpl.text}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ===================== TAB 4: KELOLA PESANAN MASUK ===================== */}
+        {/* ===================== TAB 2: PESANAN MASUK ===================== */}
         {activeTab === 'orders' && (
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h1 className="text-2xl font-extrabold text-[#183d29]">Daftar Pesanan Masuk</h1>
-                <p className="text-sm text-[#5f7462]">Pantau pesanan pembeli (COD & Transfer Bank) dan lakukan konfirmasi via WhatsApp</p>
+                <p className="text-sm text-[#5f7462]">Data pesanan asli dari tabel <code>orders</code> &amp; <code>order_items</code> di Supabase</p>
               </div>
               <button
                 type="button"
                 onClick={loadOrders}
-                className="text-xs text-[#315f38] font-bold px-3.5 py-2 bg-white border border-[#cbe0c3] rounded-xl hover:bg-[#eff6ea] self-start"
+                className="text-xs text-[#315f38] font-bold px-3.5 py-2 bg-white border border-[#cbe0c3] rounded-xl hover:bg-[#eff6ea] self-start cursor-pointer"
               >
                 🔄 Refresh Pesanan
               </button>
             </div>
 
-            {orders.length === 0 ? (
+            {ordersLoading ? (
+              <div className="bg-white rounded-2xl p-12 text-center border border-[#e3ebd9] text-sm text-gray-500">Memuat pesanan dari Supabase...</div>
+            ) : orders.length === 0 ? (
               <div className="bg-white rounded-2xl p-12 text-center border border-[#e3ebd9]">
                 <span className="text-4xl block mb-2">🌿</span>
                 <p className="font-bold text-[#1d3b29]">Belum ada pesanan masuk</p>
-                <p className="text-xs text-gray-400 mt-1">
-                  Ketika pembeli melakukan checkout dari web utama, pesanan akan langsung muncul di sini.
-                </p>
+                <p className="text-xs text-gray-400 mt-1">Ketika pembeli melakukan checkout, pesanan akan tersimpan di database Supabase.</p>
               </div>
             ) : (
               <div className="bg-white rounded-2xl border border-[#e3ebd9] shadow-sm overflow-hidden">
@@ -790,9 +698,7 @@ export default function AdminDashboard() {
                         const isCod = ord.paymentMethod === 'cod'
                         return (
                           <tr key={ord.id} className="hover:bg-[#fcfdfa] transition-colors">
-                            <td className="py-4 px-4 font-mono font-bold text-xs text-[#2c5b32]">
-                              {ord.id}
-                            </td>
+                            <td className="py-4 px-4 font-mono font-bold text-xs text-[#2c5b32]">{ord.id}</td>
                             <td className="py-4 px-4">
                               <div className="font-bold text-[#1d3b29] text-xs">{ord.customer?.name}</div>
                               <div className="text-[11px] text-[#6b856f]">{ord.customer?.phone}</div>
@@ -806,12 +712,10 @@ export default function AdminDashboard() {
                               <span className={`inline-block text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase ${
                                 isCod ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'
                               }`}>
-                                {isCod ? '📦 COD' : `💳 ${ord.bankDetails?.bank || 'Transfer'}`}
+                                {isCod ? '📦 COD' : `💳 ${ord.paymentMethod || 'Transfer'}`}
                               </span>
                             </td>
-                            <td className="py-4 px-4 font-black text-xs text-[#2a6633]">
-                              {rupiah(ord.grandTotal)}
-                            </td>
+                            <td className="py-4 px-4 font-black text-xs text-[#2a6633]">{rupiah(ord.grandTotal)}</td>
                             <td className="py-4 px-4 text-center">
                               <button
                                 type="button"
@@ -831,20 +735,146 @@ export default function AdminDashboard() {
             )}
           </div>
         )}
+
+        {/* ===================== TAB 3: KELOLA TESTIMONI ===================== */}
+        {activeTab === 'testimonials' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h1 className="text-2xl font-extrabold text-[#183d29]">Kelola Testimoni ("Kata Mereka")</h1>
+                <p className="text-sm text-[#5f7462]">Kelola ulasan teks dan foto screenshot chat WhatsApp pembeli yang ditampilkan di beranda.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddTestiModal(true)}
+                className="px-4 py-2.5 bg-[#315f38] hover:bg-[#254b2b] text-white font-bold text-xs sm:text-sm rounded-xl flex items-center gap-2 shadow-sm transition-all cursor-pointer self-start"
+              >
+                <span>+</span> Tambah Testimoni &amp; SS WA
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {testimonials.map(t => (
+                <div key={t.id} className="bg-white rounded-2xl border border-[#e1ebd8] shadow-xs p-5 flex flex-col justify-between space-y-4">
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between">
+                      <div>
+                        <h4 className="font-extrabold text-sm text-[#183d29]">{t.name}</h4>
+                        <span className="text-[11px] text-gray-500">{t.city}</span>
+                      </div>
+                      <span className="text-amber-500 font-bold text-xs">{'★'.repeat(t.rating || 5)}</span>
+                    </div>
+                    {t.product && (
+                      <span className="inline-block text-[10px] font-bold text-[#2d5b32] bg-[#f0f7ec] px-2 py-0.5 rounded border border-[#d3e5cd]">
+                        🌱 {t.product}
+                      </span>
+                    )}
+                    <div className="p-3 bg-[#fafcf9] border border-[#eef4ea] rounded-xl text-xs text-[#314a34] italic leading-relaxed">
+                      "{t.reviewText}"
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    {t.ssWa && (
+                      <div onClick={() => setZoomImg(t.ssWa)} className="relative rounded-xl overflow-hidden border border-[#d3e2cd] max-h-36 bg-black/5 cursor-zoom-in group">
+                        <img src={t.ssWa} alt={`SS WA ${t.name}`} className="w-full h-32 object-cover" />
+                      </div>
+                    )}
+                    <div className="pt-2 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTestimonial(t.id)}
+                        className="px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer"
+                      >
+                        🗑️ Hapus Testimoni
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ===================== TAB 4: PUSAT CS ADMIN ===================== */}
+        {activeTab === 'cs' && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="text-2xl font-extrabold text-[#183d29]">Pusat Layanan CS &amp; WhatsApp</h1>
+              <p className="text-sm text-[#5f7462]">Fitur komunikasi pembeli sebelum transaksi COD / Transfer.</p>
+            </div>
+            <div className="p-6 bg-linear-to-r from-[#173e27] to-[#255e39] text-white rounded-3xl shadow-lg border border-[#34704b] flex flex-col md:flex-row md:items-center justify-between gap-6">
+              <div className="flex items-center gap-4">
+                <div className="w-16 h-16 rounded-2xl bg-white/10 backdrop-blur-xs flex items-center justify-center text-3xl">📱</div>
+                <div>
+                  <span className="text-xs uppercase tracking-wider font-extrabold text-[#9bcf6b]">Customer Service Resmi</span>
+                  <h3 className="text-2xl font-black tracking-tight mt-0.5 font-mono">{CS_PHONE}</h3>
+                </div>
+              </div>
+              <a
+                href={`https://wa.me/${CS_PHONE_INT}?text=Halo%20Admin%20BibitUnggul`}
+                target="_blank"
+                rel="noreferrer"
+                className="px-4 py-2.5 bg-[#25D366] hover:bg-[#1faa53] text-white font-extrabold text-xs rounded-xl shadow-md flex items-center gap-2"
+              >
+                <span>💬</span> Buka WhatsApp Web ↗
+              </a>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white p-6 rounded-2xl border border-[#e2ebd8] shadow-sm">
+                <h3 className="font-extrabold text-[#1d3b29] text-base mb-4">Kirim Pesan Cepat</h3>
+                <form onSubmit={handleSendDirectWA} className="space-y-4">
+                  <input
+                    type="tel"
+                    value={csTargetPhone}
+                    onChange={e => setCsTargetPhone(e.target.value)}
+                    placeholder="Contoh: 08123456789"
+                    className="w-full border border-[#dce5d6] rounded-xl px-3.5 py-2.5 text-xs outline-none focus:border-[#79a94b]"
+                  />
+                  <textarea
+                    rows="4"
+                    value={csCustomMsg}
+                    onChange={e => setCsCustomMsg(e.target.value)}
+                    className="w-full border border-[#dce5d6] rounded-xl px-3.5 py-2 text-xs outline-none focus:border-[#79a94b] resize-none"
+                  />
+                  <button type="submit" className="w-full py-3 bg-[#315f38] text-white font-extrabold text-xs rounded-xl cursor-pointer">
+                    📱 Kirim Pesan via WhatsApp
+                  </button>
+                </form>
+              </div>
+              <div className="bg-white p-6 rounded-2xl border border-[#e2ebd8] shadow-sm space-y-2.5">
+                <h3 className="font-extrabold text-[#1d3b29] text-base mb-2">Template Balasan</h3>
+                {CS_TEMPLATES.map((tmpl, idx) => (
+                  <div key={tmpl.title} className="p-3 rounded-xl border border-[#e4eedb] bg-[#fafcf9]">
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="font-bold text-xs text-[#1e4425]">{tmpl.title}</span>
+                      <div className="flex gap-1.5">
+                        <button type="button" onClick={() => setCsCustomMsg(tmpl.text)} className="text-[10px] text-[#305934] font-bold px-2 py-1 rounded bg-[#e8f2e4] cursor-pointer">Pakai</button>
+                        <button type="button" onClick={() => handleCopyTemplate(tmpl.text, idx)} className="text-[10px] text-emerald-800 font-bold px-2 py-1 rounded bg-emerald-100 cursor-pointer">
+                          {copiedIdx === idx ? '✓ Tersalin' : 'Salin'}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-[#5e7762] line-clamp-2">{tmpl.text}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
       </main>
 
-      {/* ===================== MODAL FORM: CREATE / EDIT PRODUCT (DENGAN UPLOAD FOTO LOKAL) ===================== */}
+      {/* ===================== MODAL FORM: CREATE / EDIT PRODUCT (CLOUD UPLOAD) ===================== */}
       {showForm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
-          <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-[#e1e9dc] overflow-hidden my-auto max-h-[95vh] flex flex-col animate-scale-up">
+          <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-[#e1e9dc] overflow-hidden my-auto max-h-[95vh] flex flex-col">
             <div className="px-6 py-4 border-b border-[#e8eee4] flex items-center justify-between bg-[#fbfcf9]">
               <div>
                 <h3 className="font-extrabold text-[#1d3b29] text-base">
                   {editId ? '✏️ Edit Data Bibit' : '🌱 Tambah Bibit Tanaman Baru'}
                 </h3>
-                <p className="text-[11px] text-[#6a836e]">Lengkapi informasi bibit dan upload foto lokal berkualitas</p>
+                <p className="text-[11px] text-[#6a836e]">Foto diunggah melalui multipart memory buffer ke Supabase Storage</p>
               </div>
-              <button onClick={closeForm} className="text-gray-400 hover:text-gray-700 font-bold text-lg">✕</button>
+              <button onClick={closeForm} className="text-gray-400 hover:text-gray-700 font-bold text-lg cursor-pointer">✕</button>
             </div>
 
             <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto flex-1">
@@ -854,7 +884,6 @@ export default function AdminDashboard() {
                 </div>
               )}
 
-              {/* 1. Nama Bibit */}
               <div>
                 <label className="block text-xs font-bold text-[#2c5b32] mb-1">Nama Bibit Tanaman *</label>
                 <input
@@ -863,16 +892,15 @@ export default function AdminDashboard() {
                   value={form.name}
                   onChange={handleChange}
                   required
-                  placeholder="Contoh: Bibit Cabai Rawit Hibrida Unggul"
+                  placeholder="Contoh: Bibit Jahe Merah Unggul"
                   className="w-full border border-[#dce5d6] rounded-xl px-3.5 py-2.5 text-xs sm:text-sm outline-none focus:border-[#79a94b]"
                 />
               </div>
 
-              {/* 2. UPLOAD FOTO DARI PERANGKAT LOKAL (HP / LAPTOP / PC) */}
               <div className="p-4 bg-[#f8faf6] rounded-2xl border border-[#dbe7d4] space-y-3">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-black text-[#1e4425]">
-                    📸 Foto Produk Bibit (Upload dari File Lokal Komputer/HP)
+                    ☁️ Foto Produk Bibit (Upload ke Supabase Storage)
                   </label>
                   {productImgPreview && (
                     <button
@@ -888,66 +916,35 @@ export default function AdminDashboard() {
                   )}
                 </div>
 
-                {/* Input File Lokal */}
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   onChange={handleProductImageUpload}
+                  disabled={uploadingImage}
                   className="w-full text-xs text-gray-600 file:mr-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-[#315f38] file:text-white hover:file:bg-[#244c2b] file:cursor-pointer shadow-xs"
                 />
 
-                {/* Pratinjau Foto Langsung */}
-                {productImgPreview ? (
-                  <div className="flex items-center gap-4 p-3 bg-white rounded-xl border border-[#cfe0c7] shadow-xs">
-                    <div className="w-20 h-20 rounded-xl overflow-hidden bg-gray-100 border border-gray-200 shrink-0 flex items-center justify-center">
-                      <img
-                        src={productImgPreview}
-                        alt="Pratinjau Foto Produk"
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                    <div className="text-xs">
-                      <span className="font-bold text-[#1d3b29] block">✓ Foto Lokal Berhasil Dipilih</span>
-                      <p className="text-[11px] text-gray-500 mt-0.5">
-                        Foto ini akan langsung tampil di Katalog Beranda, Modal Detail Shopee, dan Struk Pesanan.
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-gray-400">
-                    Pilih file foto bibit Anda (.jpg, .png, .webp). Jika belum memilih foto, bisa gunakan pilihan preset bibit di bawah ini:
-                  </p>
+                {uploadingImage && (
+                  <p className="text-xs text-emerald-700 font-semibold">Mengunggah gambar ke Supabase Storage...</p>
                 )}
 
-                {/* Pilihan Foto Bibit Variatif Siap Pakai */}
-                <div>
-                  <span className="text-[10px] text-gray-400 font-semibold block mb-1.5">
-                    Atau gunakan foto bibit variatif siap pakai:
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {PRESET_BIBIT_IMAGES.map(pr => (
-                      <button
-                        key={pr.name}
-                        type="button"
-                        onClick={() => {
-                          setProductImgPreview(pr.url)
-                          setForm(prev => ({ ...prev, image_url: pr.url }))
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all flex items-center gap-1 cursor-pointer ${
-                          productImgPreview === pr.url
-                            ? 'bg-[#315f38] text-white border-[#315f38]'
-                            : 'bg-white hover:bg-[#eff6ea] text-[#2d5632] border-[#d2e3cc]'
-                        }`}
-                      >
-                        <span>{pr.icon}</span>
-                        <span>{pr.name}</span>
-                      </button>
-                    ))}
+                {productImgPreview && !uploadingImage && (
+                  <div className="flex items-center gap-4 p-3 bg-white rounded-xl border border-[#cfe0c7] shadow-xs">
+                    <div className="w-20 h-20 rounded-xl overflow-hidden bg-gray-100 border border-gray-200 shrink-0">
+                      <img src={productImgPreview} alt="Pratinjau Foto Cloud" className="w-full h-full object-cover" />
+                    </div>
+                    <div className="text-xs min-w-0">
+                      <span className="font-bold text-[#1d3b29] block">✓ Tersimpan di Cloud Storage</span>
+                      <p className="text-[10px] text-gray-500 mt-0.5 break-all">{productImgPreview}</p>
+                    </div>
                   </div>
-                </div>
+                )}
+
+                <p className="text-[11px] text-gray-500">
+                  Format didukung: JPEG, PNG, WebP (validasi MIME &amp; magic bytes, maks. 5MB).
+                </p>
               </div>
 
-              {/* 3. Kategori & Stok */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-[#2c5b32] mb-1">Kategori</label>
@@ -957,11 +954,18 @@ export default function AdminDashboard() {
                     onChange={handleChange}
                     className="w-full border border-[#dce5d6] rounded-xl px-3 py-2 text-xs sm:text-sm outline-none focus:border-[#79a94b] bg-white font-medium"
                   >
-                    <option value="Sayuran">Sayuran</option>
-                    <option value="Buah">Buah</option>
-                    <option value="Toga">Toga (Obat)</option>
-                    <option value="Bunga">Tanaman Hias / Bunga</option>
-                    <option value="Pohon">Pohon Keras</option>
+                    {categories.length > 0 ? (
+                      categories.map(c => (
+                        <option key={c.id} value={c.name}>{c.name}</option>
+                      ))
+                    ) : (
+                      <>
+                        <option value="Buah">Buah</option>
+                        <option value="Sayuran">Sayuran</option>
+                        <option value="Tanaman Hias">Tanaman Hias</option>
+                        <option value="Rempah">Rempah</option>
+                      </>
+                    )}
                   </select>
                 </div>
                 <div>
@@ -978,7 +982,6 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              {/* 4. Harga */}
               <div>
                 <label className="block text-xs font-bold text-[#2c5b32] mb-1">Harga Satuan (Rupiah) *</label>
                 <input
@@ -993,20 +996,18 @@ export default function AdminDashboard() {
                 />
               </div>
 
-              {/* 5. Deskripsi */}
               <div>
-                <label className="block text-xs font-bold text-[#2c5b32] mb-1">Deskripsi & Keunggulan</label>
+                <label className="block text-xs font-bold text-[#2c5b32] mb-1">Deskripsi &amp; Keunggulan</label>
                 <textarea
                   name="description"
                   rows="3"
                   value={form.description}
                   onChange={handleChange}
-                  placeholder="Bibit pilihan siap tanam dalam polybag, berakar kuat, adaptif pada iklim tropis, cepat berbuah..."
+                  placeholder="Bibit pilihan siap tanam dalam polybag..."
                   className="w-full border border-[#dce5d6] rounded-xl px-3.5 py-2 text-xs outline-none focus:border-[#79a94b] resize-none"
                 />
               </div>
 
-              {/* Action Buttons */}
               <div className="pt-3 border-t border-[#edf2ea] flex items-center justify-end gap-2">
                 <button
                   type="button"
@@ -1017,7 +1018,7 @@ export default function AdminDashboard() {
                 </button>
                 <button
                   type="submit"
-                  disabled={formLoading}
+                  disabled={formLoading || uploadingImage}
                   className="px-5 py-2.5 text-xs font-bold text-white bg-[#315f38] hover:bg-[#23482a] rounded-xl shadow-xs transition-colors disabled:opacity-60 cursor-pointer"
                 >
                   {formLoading ? 'Menyimpan...' : editId ? 'Simpan Perubahan' : 'Tambahkan Bibit'}
@@ -1028,7 +1029,6 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* Modal Form: Add Testimonial */}
       {showAddTestiModal && (
         <AddTestimonialModal
           onClose={() => setShowAddTestiModal(false)}
@@ -1040,29 +1040,24 @@ export default function AdminDashboard() {
         />
       )}
 
-      {/* Modal Konfirmasi Delete Product */}
       {deleteId && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-          <div className="bg-white w-full max-w-sm rounded-2xl p-6 text-center shadow-2xl border border-red-100 animate-scale-up">
-            <div className="w-14 h-14 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto text-2xl mb-4">
-              🗑️
-            </div>
+          <div className="bg-white w-full max-w-sm rounded-2xl p-6 text-center shadow-2xl border border-red-100">
+            <div className="w-14 h-14 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto text-2xl mb-4">🗑️</div>
             <h4 className="text-base font-extrabold text-[#1d3b29] mb-1">Hapus Bibit Tanaman?</h4>
-            <p className="text-xs text-[#718572] mb-6">
-              Item yang dihapus tidak dapat dipulihkan kembali dari sistem.
-            </p>
+            <p className="text-xs text-[#718572] mb-6">Item akan dihapus permanen dari database Supabase.</p>
             <div className="flex items-center justify-center gap-3">
               <button
                 type="button"
                 onClick={() => setDeleteId(null)}
-                className="px-4 py-2 text-xs font-bold text-[#627765] bg-gray-100 hover:bg-gray-200 rounded-xl transition-colors cursor-pointer"
+                className="px-4 py-2 text-xs font-bold text-[#627765] bg-gray-100 hover:bg-gray-200 rounded-xl cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="button"
                 onClick={() => handleDelete(deleteId)}
-                className="px-5 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-700 rounded-xl transition-colors cursor-pointer"
+                className="px-5 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer"
               >
                 Ya, Hapus
               </button>
@@ -1071,12 +1066,8 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* Modal Zoom Foto SS WA */}
       {zoomImg && (
-        <div
-          onClick={() => setZoomImg(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xs cursor-zoom-out"
-        >
+        <div onClick={() => setZoomImg(null)} className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xs cursor-zoom-out">
           <div className="max-w-md w-full text-center">
             <img src={zoomImg} alt="Preview Foto SS WA" className="max-h-[85vh] w-auto mx-auto rounded-2xl shadow-2xl" />
             <p className="text-white text-xs mt-3 font-semibold">Klik di mana saja untuk menutup ✕</p>
