@@ -399,7 +399,7 @@ export default function HomePage() {
                     style={{
                       padding: '7px 14px',
                       borderRadius: '10px',
-                      border: '1px solid #315f38',
+                      border: pagination.hasNextPage ? '1px solid #315f38' : '1px solid #d6e3cf',
                       background: pagination.hasNextPage ? '#315f38' : '#edf2ea',
                       color: pagination.hasNextPage ? '#fff' : '#96a897',
                       fontSize: '12px',
