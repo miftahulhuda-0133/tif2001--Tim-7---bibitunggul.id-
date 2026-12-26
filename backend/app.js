@@ -3,6 +3,7 @@ const cors = require("cors");
 const { corsOptions } = require("./config/corsConfig");
 const sanitizeMiddleware = require("./middlewares/sanitizeMiddleware");
 const productRoutes = require("./routes/productRoutes");
+const categoryRoutes = require("./routes/categoryRoutes");
 const authRoutes = require("./routes/authRoutes");
 const orderRoutes = require("./routes/orderRoutes");
 const dashboardRoutes = require("./routes/dashboardRoutes");
@@ -24,6 +25,7 @@ app.get("/", (req, res) => {
 });
 
 app.use("/api/products", productRoutes);
+app.use("/api/categories", categoryRoutes);
 // Routes autentikasi
 app.use("/api/auth", authRoutes);
 // Routes pesanan (orders)

@@ -49,9 +49,9 @@ describe("Dashboard Statistics Aggregation Endpoint (COUNT & SUM)", () => {
 
     mockTableResponses.products = {
       data: [
-        { id: 1, price: 25000, stock: 20, category: "Buah", is_active: true },
-        { id: 2, price: 5000, stock: 5, category: "Sayuran", is_active: true },
-        { id: 3, price: 10000, stock: 0, category: "Sayuran", is_active: false },
+        { id: 1, price: 25000, stock: 20, category_id: 1, is_active: true, categories: { id: 1, name: "Buah", slug: "buah" } },
+        { id: 2, price: 5000, stock: 5, category_id: 2, is_active: true, categories: { id: 2, name: "Sayuran", slug: "sayuran" } },
+        { id: 3, price: 10000, stock: 0, category_id: 2, is_active: false, categories: { id: 2, name: "Sayuran", slug: "sayuran" } },
       ],
       count: 3,
       error: null,

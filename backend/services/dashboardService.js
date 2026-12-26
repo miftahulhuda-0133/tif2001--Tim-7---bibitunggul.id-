@@ -16,7 +16,7 @@ function summarizeProducts(rows, exactCount) {
   for (const row of rows) {
     const stock = Math.max(0, Number(row.stock) || 0);
     const price = Math.max(0, Number(row.price) || 0);
-    const categoryName = (row.category || "Lainnya").trim() || "Lainnya";
+    const categoryName = (row.categories?.name || row.category || "Lainnya").trim() || "Lainnya";
 
     if (row.is_active !== false) activeProducts += 1;
     if (stock === 0) outOfStockProducts += 1;
@@ -111,7 +111,9 @@ function summarizeOrderItems(rows) {
 const getDashboardStats = async ({ startDate, endDate } = {}) => {
   const productsPromise = supabase
     .from("products")
-    .select("id, price, stock, category, is_active", { count: "exact" });
+    .select("id, price, stock, category_id, is_active, categories(id, name, slug)", {
+      count: "exact",
+    });
 
   let ordersQuery = supabase
     .from("orders")
