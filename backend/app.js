@@ -24,6 +24,15 @@ app.get("/", (req, res) => {
 });
 
 app.use("/api/products", productRoutes);
+// Routes metadata layanan API
+app.get("/api/meta", (req, res) => {
+  res.status(200).json({
+    success: true,
+    service: "bibitunggul-api",
+    version: "1.0.0",
+    sprint: "Sprint 2 - T5",
+  });
+});
 // Routes autentikasi
 app.use("/api/auth", authRoutes);
 // Routes pesanan (orders)
