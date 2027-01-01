@@ -32,7 +32,12 @@ app.get("/api/meta", (req, res) => {
     success: true,
     service: "bibitunggul-api",
     version: "1.0.0",
-    sprint: "Sprint 2 - T5",
+    sprint: "Sprint 2 - T6",
+    deployment: {
+      platform: "Vercel Serverless",
+      healthCheck: "/api/health",
+      databaseHealth: "/api/health/db",
+    },
   });
 });
 // Routes autentikasi

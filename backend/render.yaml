@@ -1,8 +1,11 @@
 services:
   - type: web
     name: bibitunggul-backend-api
-    env: node
+    runtime: node
     plan: free
+    region: singapore
+    branch: main
+    autoDeploy: true
     rootDir: backend
     buildCommand: npm ci
     startCommand: npm start
@@ -14,9 +17,27 @@ services:
         value: 5000
       - key: SUPABASE_URL
         sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
       - key: SUPABASE_SECRET_KEY
         sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_SSL
+        value: "true"
+      - key: DB_POOL_MAX
+        value: "10"
+      - key: DB_IDLE_TIMEOUT_MS
+        value: "30000"
+      - key: DB_CONNECTION_TIMEOUT_MS
+        value: "5000"
       - key: JWT_SECRET
         sync: false
       - key: CORS_ORIGINS
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: product-images
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "5"
+      - key: CLOUD_API_URL
         sync: false

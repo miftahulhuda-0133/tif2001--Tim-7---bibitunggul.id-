@@ -5,10 +5,22 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: production-cd
+  cancel-in-progress: false
+
 jobs:
   deploy-frontend:
-    name: Deploy Frontend to Vercel
+    name: Build & Deploy Frontend (Vercel)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HAS_VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN != '' }}
+      HAS_VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID != '' }}
+      HAS_VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,7 +32,23 @@ jobs:
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install & Build Frontend
+      - name: Validate Production API URL
+        env:
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
+        run: |
+          if [ -z "$VITE_API_BASE_URL" ]; then
+            echo "::error::VITE_API_BASE_URL belum diset pada GitHub Secrets."
+            exit 1
+          fi
+          case "$VITE_API_BASE_URL" in
+            *localhost*|*127.0.0.1*)
+              echo "::error::VITE_API_BASE_URL tidak boleh mengarah ke localhost/127.0.0.1 pada build produksi."
+              exit 1
+              ;;
+          esac
+          echo "VITE_API_BASE_URL tervalidasi (domain produksi non-lokal)."
+
+      - name: Install, Lint & Build Frontend
         working-directory: ./frontend
         env:
           VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
@@ -28,30 +56,91 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
           npm ci
+          npm run lint
           npm run build
 
-      - name: Trigger Vercel Production Deploy
-        if: ${{ env.VERCEL_TOKEN != '' }}
+      - name: Trigger Vercel Production Deploy (CLI)
+        # Jalankan dari root repositori apabila Root Directory pada Vercel Dashboard diset ke `frontend`.
+        if: ${{ env.HAS_VERCEL_TOKEN == 'true' && env.HAS_VERCEL_ORG_ID == 'true' && env.HAS_VERCEL_PROJECT_ID == 'true' }}
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
         run: |
           npx --yes vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
-          npx --yes vercel@latest deploy --prod --token="$VERCEL_TOKEN"
+          npx --yes vercel@latest build --prod --token="$VERCEL_TOKEN"
+          npx --yes vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN"
+          echo "### Vercel Frontend Deploy" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Production deployment via Vercel CLI selesai." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Vercel Deploy Mode Notice
+        if: ${{ env.HAS_VERCEL_TOKEN != 'true' || env.HAS_VERCEL_ORG_ID != 'true' || env.HAS_VERCEL_PROJECT_ID != 'true' }}
+        run: |
+          {
+            echo "### Vercel Frontend Deploy"
+            echo '- Secret CLI Vercel (`VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`) belum lengkap; build produksi terverifikasi dan deploy mengandalkan integrasi Git Vercel pada branch `main` (Root Directory: `frontend`).'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   deploy-backend:
-    name: Deploy Backend to Render
+    name: Test & Deploy Backend (Vercel Serverless)
     runs-on: ubuntu-latest
     needs: deploy-frontend
+    timeout-minutes: 15
+    env:
+      HAS_HEALTH_URL: ${{ secrets.BACKEND_HEALTH_URL != '' }}
     steps:
-      - name: Trigger Render Deploy Hook
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install & Test Backend
+        working-directory: ./backend
+        run: |
+          npm ci
+          npm test
+
+      - name: Trigger Backend Deploy Hook
         env:
+          VERCEL_BACKEND_DEPLOY_HOOK: ${{ secrets.VERCEL_BACKEND_DEPLOY_HOOK }}
           RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
         run: |
-          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
-            echo "RENDER_DEPLOY_HOOK belum diset pada GitHub Secrets."
+          HOOK_URL="${VERCEL_BACKEND_DEPLOY_HOOK:-$RENDER_DEPLOY_HOOK}"
+          if [ -n "$VERCEL_BACKEND_DEPLOY_HOOK" ]; then
+            PROVIDER="Vercel Serverless"
+          else
+            PROVIDER="Render"
+          fi
+          if [ -z "$HOOK_URL" ]; then
+            echo "::error::VERCEL_BACKEND_DEPLOY_HOOK (atau fallback RENDER_DEPLOY_HOOK) belum diset pada GitHub Secrets."
             exit 1
           fi
-          curl -fsSL -X POST "$RENDER_DEPLOY_HOOK"
-          echo "Render backend deployment triggered successfully."
+          HTTP_CODE=$(curl -fsS -o /dev/null -w "%{http_code}" --retry 2 --max-time 30 -X POST "$HOOK_URL")
+          echo "Backend deployment (${PROVIDER}) triggered (HTTP ${HTTP_CODE})."
+          {
+            echo "### Backend Deploy (${PROVIDER})"
+            echo "- Deploy Hook berhasil dipicu (HTTP \`${HTTP_CODE}\`)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post-Deploy Health Check
+        if: ${{ env.HAS_HEALTH_URL == 'true' }}
+        env:
+          BACKEND_HEALTH_URL: ${{ secrets.BACKEND_HEALTH_URL }}
+        run: |
+          echo "Memeriksa kesiapan endpoint health check backend..."
+          for i in $(seq 1 12); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "$BACKEND_HEALTH_URL" || echo "000")
+            echo "Percobaan ${i}/12: HTTP ${STATUS}"
+            if [ "$STATUS" = "200" ]; then
+              echo "- Health check backend lulus (HTTP 200) pada percobaan ${i}." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::Health check belum mengembalikan HTTP 200 setelah 120 detik (kemungkinan build masih berlangsung)."
+
